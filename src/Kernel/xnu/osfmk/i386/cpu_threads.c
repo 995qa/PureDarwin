@@ -1318,7 +1318,7 @@ x86_validate_topology(void)
 			lcpu = lcpu->next_in_pkg;
 		}
 
-		if (nCPUs != topoParms.nLThreadsPerPackage) {
+		if (!partial && nCPUs != topoParms.nLThreadsPerPackage) {
 			panic("Should have %d Threads, but only found %d for package %d",
 			    topoParms.nLThreadsPerPackage, nCPUs, pkg->lpkg_num);
 		}

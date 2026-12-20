@@ -49,6 +49,22 @@ class IOUSBDevice;
 // a physically contiguous run of a transfer buffer
 struct RavynXferSeg { UInt64 addr; UInt32 len; };
 
+// PS4 Aeolia/Belize/Baikal expose several xHCI controllers behind one PCI
+// function (BAR 0, 2 and 4).  This mux takes the PCI device and publishes one
+// child per controller BAR for RavynXHCIPort.
+class RavynXHCIPortMux : public IOService
+{
+    OSDeclareDefaultStructors(RavynXHCIPortMux);
+
+public:
+    bool start(IOService *provider) override;
+    void stop(IOService *provider) override;
+
+private:
+    IOService *fChildren[4];
+    int        fChildCount;
+};
+
 class RavynXHCIPort : public IOService
 {
     OSDeclareDefaultStructors(RavynXHCIPort);
@@ -144,6 +160,9 @@ private:
 
     IOService          * fProvider;
     IOPCIDevice        * fPCI;
+    UInt8                fBarReg;      // config register of the BAR to map
+    bool                 fPS4;         // PS4 southbridge xHCI (31-bit DMA, polled)
+    char                 fLogTag[32];  // controller tag shown in log lines
     // dma below this mask, soc cores get 32-bit buffers
     UInt64                fDMAMask;
     // set when the controller is a non-coherent soc block (a dwc3 on a soc)
@@ -334,8 +353,8 @@ private:
         { return *(volatile UInt32 *)(fOpRegs + off); }
     inline void opWrite32(UInt32 off, UInt32 v) const
         { *(volatile UInt32 *)(fOpRegs + off) = v; }
-    // 64-bit registers (DCBAAP, CRCR, ERSTBA, ERDP) go as two ordered 32-bit accesses, low first.
-    // real hardware dropped single 64-bit writes (CRCR read back zero), as in linux lo_hi_writeq
+    // 64-bit registers (DCBAAP, CRCR, ERSTBA, ERDP) go as two ordered 32-bit accesses, low first,
+    // matching linux lo_hi_writeq on host controllers whose 64-bit register decode needs it
     inline UInt64 opRead64(UInt32 off) const
         { UInt32 lo = opRead32(off); UInt32 hi = opRead32(off + 4); return ((UInt64)hi << 32) | lo; }
     inline void opWrite64(UInt32 off, UInt64 v) const
@@ -360,6 +379,7 @@ private:
             *(volatile UInt32 *)(fDBRegs + slot * 4) = target;
         }
 
+    void XHCI_Log(const char *fmt, ...) const;
     bool startDWC3(IOService *provider);
     bool startTegra(IOService *provider);
     bool startA733(IOService *provider);

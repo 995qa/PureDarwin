@@ -42,6 +42,9 @@
 #include <corecrypto/cckprng.h>
 #include <corecrypto/ccsha2.h>
 #include <corecrypto/cchmac.h>
+#if defined(PUREDARWIN_EARLY_FB_MARK) && defined(__x86_64__)
+#include <i386/postcode.h>
+#endif
 
 static struct cckprng_ctx *prng_ctx;
 
@@ -50,7 +53,10 @@ static SECURITY_READ_ONLY_LATE(int) prng_ready;
 
 #define SEED_SIZE SHA512_DIGEST_LENGTH
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) && defined(PUREDARWIN_PS4)
+	/* the PS4 loader supplies all 256 bytes; the Jaguar CPU has no hardware RNG */
+	#define BOOTLOADER_ENTROPY_REQUEST_SIZE (4 * SEED_SIZE)
+#elif defined(__x86_64__)
 	#define BOOTLOADER_ENTROPY_REQUEST_SIZE 64 // efiboot max
 #else
 	#define BOOTLOADER_ENTROPY_REQUEST_SIZE 4*SEED_SIZE
@@ -88,8 +94,17 @@ bootseed_init_native(uint32_t request_size, uint8_t *dst)
 	size_t n;
 
 	assert3u(request_size % sizeof(x), ==, 0);
+#if defined(PUREDARWIN_EARLY_FB_MARK)
+	pd_boot_mark_tick(7);
+#endif
 
-	if (cpuid_leaf7_features() & CPUID_LEAF7_FEATURE_RDSEED) {
+	uint64_t leaf7 = cpuid_leaf7_features();
+	uint64_t leaf1 = cpuid_features();
+#if defined(PUREDARWIN_EARLY_FB_MARK)
+	pd_boot_mark_tick(7);
+#endif
+
+	if (leaf7 & CPUID_LEAF7_FEATURE_RDSEED) {
 		n = request_size / sizeof(x);
 
 		while (i < n) {
@@ -102,7 +117,7 @@ bootseed_init_native(uint32_t request_size, uint8_t *dst)
 				cpu_pause();
 			}
 		}
-	} else if (cpuid_features() & CPUID_FEATURE_RDRAND) {
+	} else if (leaf1 & CPUID_FEATURE_RDRAND) {
 		// The Intel documentation guarantees a reseed every 512 rdrand calls.
 		n = (request_size / sizeof(x)) * 512;
 
@@ -117,7 +132,13 @@ bootseed_init_native(uint32_t request_size, uint8_t *dst)
 				// Intel does not recommend pausing between unsuccessful rdrand attempts.
 			}
 		}
+	} else {
+		// Fixed zero input, as on other CPUs without a hardware RNG.
+		cc_clear(request_size, dst);
 	}
+#if defined(PUREDARWIN_EARLY_FB_MARK)
+	pd_boot_mark_tick(7);
+#endif
 
 	cc_clear(sizeof(x), &x);
 }
@@ -140,6 +161,9 @@ bootseed_init(void)
 	// Request our starting entropy from the bootloader
 	uint8_t bootloader_rand[4 * SEED_SIZE];
 	bootseed_init_bootloader(BOOTLOADER_ENTROPY_REQUEST_SIZE, bootloader_rand);
+#if defined(PUREDARWIN_EARLY_FB_MARK) && defined(__x86_64__)
+	pd_boot_mark_tick(7);
+#endif
 
 	#if defined(__x86_64__) && BOOTLOADER_ENTROPY_REQUEST_SIZE == 64
 	// efiboot can only provide 64 bytes of entropy, so fill the rest of the buffer with zero.
@@ -158,6 +182,9 @@ bootseed_init(void)
 
 	uint8_t native_rand[3 * SEED_SIZE];
 	bootseed_init_native(sizeof(native_rand), native_rand);
+#if defined(PUREDARWIN_EARLY_FB_MARK) && defined(__x86_64__)
+	pd_boot_mark_tick(7);
+#endif
 
 	const struct ccdigest_info *di = &ccsha512_ltc_di;
 	assert3u(SEED_SIZE, <, di->block_size);
@@ -183,7 +210,10 @@ bootseed_init(void)
 	cc_clear(sizeof(combined_input), combined_input);
 
 	cc_clear(BOOTLOADER_ENTROPY_REQUEST_SIZE, bootloader_rand);
-	cc_clear(BOOTLOADER_ENTROPY_REQUEST_SIZE, native_rand);
+	cc_clear(sizeof(native_rand), native_rand);
+#if defined(PUREDARWIN_EARLY_FB_MARK) && defined(__x86_64__)
+	pd_boot_mark_tick(7);
+#endif
 }
 
 #define EARLY_RANDOM_STATE_STATIC_SIZE (264)
@@ -205,10 +235,16 @@ early_random_init(void)
 	int rc;
 	const char ps[] = "xnu early random";
 
+#if defined(PUREDARWIN_EARLY_FB_MARK) && defined(__x86_64__)
+	pd_boot_mark_tick(7);
+#endif
 	bootseed_init();
 
 	/* Init DRBG for NIST HMAC */
 	ccdrbg_factory_nisthmac(&erandom.drbg_info, &erandom.drbg_custom);
+#if defined(PUREDARWIN_EARLY_FB_MARK) && defined(__x86_64__)
+	pd_boot_mark_tick(7);
+#endif
 	assert3u(erandom.drbg_info.size, <=, sizeof(erandom.drbg_state));
 
 	/*
@@ -221,6 +257,9 @@ early_random_init(void)
 	if (rc != CCDRBG_STATUS_OK) {
 		panic("ccdrbg_init() returned %d", rc);
 	}
+#if defined(PUREDARWIN_EARLY_FB_MARK) && defined(__x86_64__)
+	pd_boot_mark_tick(7);
+#endif
 
 	cc_clear(sizeof(nonce), &nonce);
 	cc_clear(sizeof(earlyseed), earlyseed);
@@ -275,6 +314,9 @@ early_random(void)
 	}
 
 	read_erandom(&result, sizeof(result));
+#if defined(PUREDARWIN_EARLY_FB_MARK) && defined(__x86_64__)
+	pd_boot_mark_tick(7);
+#endif
 
 	return result;
 }

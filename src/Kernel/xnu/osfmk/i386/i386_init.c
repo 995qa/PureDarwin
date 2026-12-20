@@ -413,6 +413,10 @@ Idle_PTs_init(void)
 	    INTEL_PTE_WRITE, (uintptr_t)ID_MAP_VTOP(IdlePDPT), 0, 1);
 
 	postcode(VSTART_PHYSMAP_INIT);
+#if defined(PUREDARWIN_EARLY_FB_MARK)
+	pd_boot_mark_band(7);
+	pd_boot_mark_tick(7);
+#endif
 
 	/*
 	 * early_random() cannot be called more than one time before the cpu's
@@ -421,8 +425,17 @@ Idle_PTs_init(void)
 	 */
 	rand64 = early_random();
 	physmap_init(rand64 & 0xFF, &new_physmap_base, &new_physmap_max);
+#if defined(PUREDARWIN_EARLY_FB_MARK)
+	pd_boot_mark_tick(7);
+#endif
 	doublemap_init((rand64 >> 8) & 0xFF);
+#if defined(PUREDARWIN_EARLY_FB_MARK)
+	pd_boot_mark_tick(7);
+#endif
 	idt64_remap();
+#if defined(PUREDARWIN_EARLY_FB_MARK)
+	pd_boot_mark_tick(7);
+#endif
 
 	postcode(VSTART_SET_CR3);
 	physmap_base = new_physmap_base;
@@ -993,6 +1006,14 @@ i386_init(void)
 	}
 
 	max_cpus_from_firmware = acpi_count_enabled_logical_processors();
+#if defined(PUREDARWIN_PS4)
+	if (max_cpus_from_firmware == 0) {
+		max_cpus_from_firmware = cpuid_info()->cpuid_logical_per_package;
+		if (max_cpus_from_firmware == 0) {
+			max_cpus_from_firmware = 1;
+		}
+	}
+#endif
 	pd_band(28);
 
 	if (PE_parse_boot_argn("cpus", &cpus, sizeof(cpus))) {

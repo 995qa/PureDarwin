@@ -115,11 +115,13 @@
 	jb	90f
 	subl	%eax, %ebp
 
-	/* dest = baseAddr + (band * 16) * rowbytes */
+	/* dest = baseAddr + (band * 16) * rowbytes; the loader tags bit 0 */
 	movl	BA_VIDEO_ROWBYTES(%edi), %eax
 	movl	$(\band * 16), %ecx
 	mull	%ecx
-	addl	BA_VIDEO_BASEADDR(%edi), %eax
+	movl	BA_VIDEO_BASEADDR(%edi), %ecx
+	andl	$0xfffffffc, %ecx
+	addl	%ecx, %eax
 	movl	%eax, %edi
 
 	movl	$16, %esi

@@ -103,6 +103,11 @@ PE_init_kprintf(void)
 	/* If we are newly enabling serial, make sure we only
 	 * call pal_serial_init() if our previous state was
 	 * not enabled */
+#if defined(PUREDARWIN_PS4)
+	/* PS4 has no UART in use: always go through cons_ops so that kprintf,
+	 * printf and the panic path share the video console once it is attached. */
+	PE_kputc = console_write_unbuffered;
+#else
 	if (!new_disable_serial_output && (!disable_serial_output || pal_serial_init())) {
 		/* cnputc_unbuffered routes through the active console's cons_ops:
 		 * the serial UART directly during early boot (SERIAL_CONS_OPS), and
@@ -114,6 +119,7 @@ PE_init_kprintf(void)
 	} else {
 		PE_kputc = console_write_unbuffered;
 	}
+#endif
 
 	disable_serial_output = new_disable_serial_output;
 }

@@ -353,6 +353,12 @@
 #define CPUID_MODEL_AMD_BEEMA           CPUID_MODEL_AMD_MULLINS
 #define CPUID_MODEL_AMD_STEPPE_EAGLE    CPUID_MODEL_AMD_BEEMA
 #define CPUID_MODEL_AMD_CROWNED_EAGLE   CPUID_MODEL_AMD_STEPPE_EAGLE
+/* Sony semi-custom Jaguar APUs: PS4, PS4 Slim and PS4 Pro report these model IDs */
+#define CPUID_MODEL_AMD_PS4_11          0x11    /* launch PS4, Id 0x710f13 */
+#define CPUID_MODEL_AMD_PS4_18          0x18
+#define CPUID_MODEL_AMD_PS4_1A          0x1A
+#define CPUID_MODEL_AMD_PS4_41          0x41    /* PS4 Pro, Id 0x740f11 */
+#define CPUID_MODEL_AMD_PS4_43          0x43
 
 /* AMD 17h Family Model IDs */
 #define CPUID_MODEL_AMD_NAPLES          0x01

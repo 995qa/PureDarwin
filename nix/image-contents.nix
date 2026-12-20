@@ -50,6 +50,7 @@
 , kernelBuild
 , kernelDebugBuild
 , kernelDsymBuild
+, kernelPs4Build
 , kernelSource
 , kextsArm64Build
 , drmMsmArm64Build ? null
@@ -1710,6 +1711,79 @@ let
         rootMB = 320;
         bootArgs = minimalBootArgs;
       };
+      # PS4 bring-up: minimal x86_64 userland, the two PS4 kexts in place of
+      # the PC platform stack, and the loader ELF sent by GoldHEN PayLoader.
+      ps4LoaderBuild = pkgs.callPackage ./pkgs/boot/ps4-loader.nix { };
+      ps4RootUUID = "0f4a2e10-7c3b-4d5e-9a61-2b8c4d6e8f01";
+      ps4ExcludeKexts = [
+        "IOACPIFamily.kext" "PDACPIPlatform.kext" "AppleAPIC.kext"
+        "IONVMEFamily.kext" "IOATAFamily.kext" "AppleIntelPIIXATA.kext"
+        "IOATABlockStorage.kext" "msdosfs.kext" "cd9660.kext" "apfs.kext"
+        "HFSEncodings.kext" "hfs.kext" "AppleFileSystemDriver.kext" "ApfsFileSystemDriver.kext"
+        "PDDiskImages2.kext" "PDI2CFamily.kext" "PDDesignWareI2C.kext"
+        "PDI2CHID.kext" "PDSPIFamily.kext" "PDIntelLPSSSPI.kext" "PDAppleSPITopcase.kext"
+        "ApplePS2Controller.kext" "AppleUSBEHCI.kext"
+        "AppleUSBOHCI.kext" "AppleUSBUHCI.kext" "RavynAHCIPort.kext"
+        "IOGOPFramebuffer.kext" "PDDRMDri.kext"
+        "IONetworkingFamily.kext" "IOVirtIOFamily.kext" "IOVirtIOGPU.kext"
+        "IOVirtIONet.kext" "IOVirtIOBlock.kext" "PDHyperV.kext" "PDE1000.kext"
+        "PDFreeBSDKPI.kext" "PDLinuxKPI.kext" "PDFreeBSDKPIUSB.kext" "PDFBSDem.kext"
+        "PDFBSDigc.kext" "PDFBSDrge.kext" "PDFBSDre.kext" "IO80211Family.kext"
+        "PDFBSDrtw89.kext" "PDQwx.kext" "PDUSBNCM.kext" "PDUSBBluetooth.kext"
+        "PDControlVault.kext" "IOAudioFamily.kext" "RavynHDAudio.kext"
+      ];
+      kcPs4Build = kcBuild.override {
+        kernel = kernelPs4Build;
+        excludeKexts = ps4ExcludeKexts;
+        extraKexts = [ "PDPS4PlatformExpert.kext" "PDPS4BlockDevice.kext" "PDPS4Framebuffer.kext" ];
+      };
+      # shell bring-up only: no Swift, OpenGL, CoreGraphics or media frameworks,
+      # which keeps the root image and its closure small until a display driver exists
+      ps4ExtraPackages = lib.filter lib.isDerivation [
+        pd.localeData
+        pd.tzdata
+        pd.libiconv
+        pd.iokit
+        pd.coreservices
+        pd.zsh
+        pd.toybox
+        pd.libzDylib
+        pd.libutilDylib
+        pd.corefoundation
+        pd.icu
+        pd.libcxxabiDylib
+        pd.libcxxDylib
+        pd.libobjc
+        pd.foundation
+        pd.security
+        pd.systemConfiguration
+        pd.diskArbitration
+        pd.plutil
+        pd.defaults
+      ];
+      imagePs4RootBuild = pkgs.callPackage ../image.nix {
+        baseSystem = splitBaseSystemMinimal;
+        extraPackages = ps4ExtraPackages;
+        kc = kcPs4Build;
+        xnuLoader = xnuLoaderDefault;
+        apfsprogs = pkgs.apfsprogs;
+        rootUUID = ps4RootUUID;
+        imageFileName = "puredarwin-ps4-root.img";
+        espMB = 60;
+        rootMB = 320;
+        bootArgs = minimalBootArgs;
+      };
+      ps4BundleBuild = pkgs.runCommand "puredarwin-ps4-0.1" {
+        meta.license = with lib.licenses; [ mpl20 bsd2 ];
+      } ''
+        mkdir -p $out
+        cp ${ps4LoaderBuild}/ps4_loader.elf $out/ps4_loader.elf
+        cp ${kcPs4Build}/kernel $out/puredarwin-ps4-kernel
+        cp ${imagePs4RootBuild}/puredarwin-ps4-root.img $out/puredarwin-ps4-root.img
+        cp ${../src/Boards/ps4/ps4-send.py} $out/ps4-send.py
+        chmod 755 $out/ps4-send.py
+        cp ${../src/Boards/ps4/README.md} $out/README.md
+      '';
       # image-minimal with CoreGraphics and what it loads, for the CoreGraphics test run at boot
       imageCgTestBuild = imageMinimalBuild.override {
         extraPackages = lib.unique (strippedExtraPackages ++ [
@@ -2822,6 +2896,9 @@ EOF
       sway-nox = pd.swayNox;
       gtk3-nox = pd.gtk3Nox;
       image-minimal = imageMinimalBuild;
+      image-ps4 = ps4BundleBuild;
+      ps4-loader = ps4LoaderBuild;
+      kc-ps4 = kcPs4Build;
       e2fsprogs = pd.e2fsprogs;
       image-tools-test = imageToolsTestBuild;
       image-frameworks-test = imageFrameworksTestBuild;

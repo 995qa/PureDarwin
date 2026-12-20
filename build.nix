@@ -53,6 +53,7 @@
 , installBaseSystem ? false
 , prebuiltLibSystem ? null
 , xnuKernelConfig ? "RELEASE"
+, xnuExtraCflags ? ""
 , xorgDriverIncludes ? null
 , extraCmakeFlags ? [ ]
 , puredarwinArch ? "x86_64"
@@ -148,7 +149,7 @@ stdenv.mkDerivation ({
     prefixMap="-ffile-prefix-map=$NIX_BUILD_TOP=/puredarwin -fdebug-prefix-map=$NIX_BUILD_TOP=/puredarwin"
     export CFLAGS="$prefixMap" CXXFLAGS="$prefixMap" OBJCFLAGS="$prefixMap" ASMFLAGS="$prefixMap"
     # xnu's MakeInc.def tests RC_NONARCH_CFLAGS but reads the misspelt RC_NONARCH_CLFAGS
-    export RC_NONARCH_CFLAGS="$prefixMap" RC_NONARCH_CLFAGS="$prefixMap"
+    export RC_NONARCH_CFLAGS="$prefixMap ${xnuExtraCflags}" RC_NONARCH_CLFAGS="$prefixMap ${xnuExtraCflags}"
     # ld64 writes each .o mtime into the N_OSO entries unless this is set,
     # and -oso_prefix in the cmake flags drops the source root from their paths
     export ZERO_AR_DATE=1

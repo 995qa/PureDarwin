@@ -36,6 +36,7 @@
 #include "RavynXHCIMassStorageDisk.h"
 #include "RavynXHCIUSBBus.h"
 #include <IOKit/usb/IOUSBDevice.h>
+#include <libkern/c++/OSNumber.h>
 
 #if defined(__x86_64__)
 // the kernel's xHCI Debug Capability console, started by the loader (pexpert/i386/pe_xhci_dbc.c).
@@ -92,13 +93,15 @@ static struct {
 
 #define XHCI_PORT_LOG(where, port) \
     do { \
-        UInt32 _sc = portRead32((port), XHCI_PORTSC); \
-        XHCI_Log("Port %u %-24s PORTSC=%08x PMSC=%08x LI=%08x CCS=%u PED=%u PP=%u PLS=%u speed=%u rw1c=%08x", \
-            (port), where, _sc, portRead32((port), XHCI_PORTPMSC), \
-            portRead32((port), XHCI_PORTLI), \
-            !!(_sc & XHCI_PORTSC_CCS), !!(_sc & XHCI_PORTSC_PED), \
-            !!(_sc & XHCI_PORTSC_PP), XHCI_PORTSC_PLS(_sc), \
-            XHCI_PORTSC_SPEED(_sc), _sc & XHCI_PORTSC_RW1CS); \
+        if (!fPS4) { \
+            UInt32 _sc = portRead32((port), XHCI_PORTSC); \
+            XHCI_Log("Port %u %-24s PORTSC=%08x PMSC=%08x LI=%08x CCS=%u PED=%u PP=%u PLS=%u speed=%u rw1c=%08x", \
+                (port), where, _sc, portRead32((port), XHCI_PORTPMSC), \
+                portRead32((port), XHCI_PORTLI), \
+                !!(_sc & XHCI_PORTSC_CCS), !!(_sc & XHCI_PORTSC_PED), \
+                !!(_sc & XHCI_PORTSC_PP), XHCI_PORTSC_PLS(_sc), \
+                XHCI_PORTSC_SPEED(_sc), _sc & XHCI_PORTSC_RW1CS); \
+        } \
     } while (0)
 
 #define XHCI_DMA_LOG_ADDR(name, phys, len) \
@@ -121,6 +124,92 @@ void XHCI_Log(const char *fmt, ...)
     else kprintf("[RavynXHCIPort] %s\n", buf);
 }
 
+void RavynXHCIPort::XHCI_Log(const char *fmt, ...) const
+{
+    char buf[1024];
+    char prefix[48];
+    va_list args;
+
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf) - 1, fmt, args);
+    if (fLogTag[0])
+        snprintf(prefix, sizeof(prefix), "[RavynXHCIPort:%s]", fLogTag);
+    else
+        snprintf(prefix, sizeof(prefix), "[RavynXHCIPort]");
+    if (gXHCIUseIOLog) IOLog("%s %s\n", prefix, buf);
+    else kprintf("%s %s\n", prefix, buf);
+}
+
+OSDefineMetaClassAndStructors(RavynXHCIPortMux, IOService);
+
+// The PS4 southbridge puts several xHCI controllers behind one PCI function:
+// Aeolia (104d:90a4) uses BAR 0, 2 and 4; Belize (104d:90cf) and Baikal
+// (104d:90de) use BAR 0 and 4 (their BAR 2 is not an xHCI).  Publish one
+// child service per controller BAR so RavynXHCIPort starts each one.
+bool
+RavynXHCIPortMux::start(IOService *provider)
+{
+    IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
+    UInt16 vendor, device;
+    static const UInt8 aeoliaBars[3] = { 0, 2, 4 };
+    static const UInt8 otherBars[2] = { 0, 4 };
+    const UInt8 *bars;
+    int nbars, i;
+
+    if (!pci || !IOService::start(provider)) return false;
+    vendor = pci->configRead16(kIOPCIConfigVendorID);
+    device = pci->configRead16(kIOPCIConfigDeviceID);
+    if (vendor != 0x104d)
+        return false;
+    if (device == 0x90a4) {
+        bars = aeoliaBars;
+        nbars = 3;
+    } else if (device == 0x90cf || device == 0x90de) {
+        bars = otherBars;
+        nbars = 2;
+    } else {
+        return false;
+    }
+
+    fChildCount = 0;
+    XHCI_Log("PS4 xHCI mux %p: pci%x,%x, %d controller BAR(s) starting at BAR%u",
+            pci, vendor, device, nbars, bars[0]);
+    for (i = 0; i < nbars; i++) {
+        IOService *child = new IOService;
+        char name[32];
+
+        if (!child) continue;
+        if (!child->init()) { child->release(); continue; }
+        snprintf(name, sizeof(name), "pd-xhci-bar%u", bars[i]);
+        child->setName(name);
+        child->setProperty("pd-xhci-child", true);
+        child->setProperty("pd-xhci-bar", (unsigned long long)bars[i], 32);
+        if (!child->attach(this)) {
+            child->release();
+            continue;
+        }
+        child->registerService();
+        fChildren[fChildCount++] = child;
+    }
+    XHCI_Log("PS4 xHCI mux: published %d child service(s)", fChildCount);
+    return fChildCount > 0;
+}
+
+void
+RavynXHCIPortMux::stop(IOService *provider)
+{
+    int i;
+    for (i = 0; i < fChildCount; i++) {
+        if (fChildren[i]) {
+            fChildren[i]->terminate(kIOServiceSynchronous);
+            fChildren[i]->release();
+            fChildren[i] = NULL;
+        }
+    }
+    fChildCount = 0;
+    IOService::stop(provider);
+}
+
 static IOMemoryMap *
 mapUsableBAR(IOPCIDevice *provider, UInt8 reg)
 {
@@ -141,6 +230,7 @@ mapUsableBAR(IOPCIDevice *provider, UInt8 reg)
 
 static bool
 mapBARFromAssignedAddresses(IOPCIDevice         * provider,
+                            UInt8                  barReg,
                             IOMemoryDescriptor ** outDesc,
                             IOMemoryMap        ** outMap)
 {
@@ -164,7 +254,7 @@ mapBARFromAssignedAddresses(IOPCIDevice         * provider,
         XHCI_Log("assigned-addresses reg=%u space=%u base=%p size=%llu",
                 (reg - kIOPCIConfigBaseAddress0) / 4, a->physHi.s.space,
                 (void *)(uintptr_t)base0, (uint64_t)size0);
-        if (reg != kIOPCIConfigBaseAddress0)
+        if (reg != barReg)
             continue;
         if (a->physHi.s.space == 1) continue; // I/O space
 
@@ -232,32 +322,33 @@ wakeToD0(IOPCIDevice *dev, const char *what)
 // always size the BAR, real hardware needs more than a fixed 0x2000 window and doorbell access past
 // the mapping faults. a nonzero *outBase is kept, otherwise a new base is programmed
 static bool
-sizeAndAssignBAR0(IOPCIDevice *provider, uint64_t *outBase, uint64_t *outSize)
+sizeAndAssignBAR(IOPCIDevice *provider, UInt8 barReg, uint64_t *outBase, uint64_t *outSize)
 {
     const bool haveBase = (*outBase != 0);
     const uint16_t cmd = provider->configRead16(kIOPCIConfigCommand);
     provider->configWrite16(kIOPCIConfigCommand, cmd & ~(uint16_t)0x2 /* memory space */);
 
-    const uint32_t origBar0 = provider->configRead32(kIOPCIConfigBaseAddress0);
-    const uint32_t origBar1 = provider->configRead32(kIOPCIConfigBaseAddress1);
+    const uint32_t origBar0 = provider->configRead32(barReg);
+    const uint32_t origBar1 = provider->configRead32(barReg + 4);
     const bool is64 = (origBar0 & 0x6) == 0x4;
 
-    provider->configWrite32(kIOPCIConfigBaseAddress0, 0xFFFFFFFFU);
-    uint32_t sizeMaskLo = provider->configRead32(kIOPCIConfigBaseAddress0);
+    provider->configWrite32(barReg, 0xFFFFFFFFU);
+    uint32_t sizeMaskLo = provider->configRead32(barReg);
     uint32_t sizeMaskHi = 0xFFFFFFFFU;
     if (is64) {
-        provider->configWrite32(kIOPCIConfigBaseAddress1, 0xFFFFFFFFU);
-        sizeMaskHi = provider->configRead32(kIOPCIConfigBaseAddress1);
+        provider->configWrite32(barReg + 4, 0xFFFFFFFFU);
+        sizeMaskHi = provider->configRead32(barReg + 4);
     }
 
     uint64_t mask = ((uint64_t)sizeMaskHi << 32) | (sizeMaskLo & ~0xFU);
     uint64_t size = mask ? (~mask + 1) : 0;
-    XHCI_Log("BAR0 sizing: is64=%d sizeMaskLo=%08x sizeMaskHi=%08x -> size=0x%llx",
+    XHCI_Log("BAR%u sizing: is64=%d sizeMaskLo=%08x sizeMaskHi=%08x -> size=0x%llx",
+            (unsigned)((barReg - kIOPCIConfigBaseAddress0) / 4),
             is64, sizeMaskLo, sizeMaskHi, (unsigned long long)size);
 
     // restore the original BARs before reprogramming, origBar0/origBar1 hold the real base when haveBase is true
-    provider->configWrite32(kIOPCIConfigBaseAddress0, origBar0);
-    if (is64) provider->configWrite32(kIOPCIConfigBaseAddress1, origBar1);
+    provider->configWrite32(barReg, origBar0);
+    if (is64) provider->configWrite32(barReg + 4, origBar1);
 
     if (!size || size > 0x10000000ULL /* 256MB sanity cap */) {
         provider->configWrite16(kIOPCIConfigCommand, cmd);
@@ -269,8 +360,8 @@ sizeAndAssignBAR0(IOPCIDevice *provider, uint64_t *outBase, uint64_t *outSize)
         IOPCIDevice *bridge = parentBridge(provider);
         if (!bridge || !bridgeWindowBase(bridge, size, &base))
             base = (MMIO32_FALLBACK_BASE + (size - 1)) & ~(size - 1);
-        provider->configWrite32(kIOPCIConfigBaseAddress0, (uint32_t)(base & 0xFFFFFFF0U) | (origBar0 & 0xFU));
-        if (is64) provider->configWrite32(kIOPCIConfigBaseAddress1, (uint32_t)(base >> 32));
+        provider->configWrite32(barReg, (uint32_t)(base & 0xFFFFFFF0U) | (origBar0 & 0xFU));
+        if (is64) provider->configWrite32(barReg + 4, (uint32_t)(base >> 32));
     }
 
     provider->configWrite16(kIOPCIConfigCommand, cmd | 0x2 /* memory space */ | 0x4 /* bus master */);
@@ -284,6 +375,7 @@ sizeAndAssignBAR0(IOPCIDevice *provider, uint64_t *outBase, uint64_t *outSize)
 
 static bool
 mapBARFromConfig(IOPCIDevice         * provider,
+                 UInt8                  barReg,
                  IOMemoryDescriptor ** outDesc,
                  IOMemoryMap        ** outMap)
 {
@@ -292,9 +384,10 @@ mapBARFromConfig(IOPCIDevice         * provider,
     if (bridge) wakeToD0(bridge, "bridge");
     wakeToD0(provider, "controller");
     const uint16_t cmd  = provider->configRead16(kIOPCIConfigCommand);
-    const uint32_t bar0 = provider->configRead32(kIOPCIConfigBaseAddress0);
-    const uint32_t bar1 = provider->configRead32(kIOPCIConfigBaseAddress1);
-    XHCI_Log("config fallback CMD=%04x BAR0=%08x BAR1=%08x", cmd, bar0, bar1);
+    const uint32_t bar0 = provider->configRead32(barReg);
+    const uint32_t bar1 = provider->configRead32(barReg + 4);
+    XHCI_Log("config fallback CMD=%04x BAR%u=%08x BAR+1=%08x", cmd,
+            (unsigned)((barReg - kIOPCIConfigBaseAddress0) / 4), bar0, bar1);
     uint64_t phys = 0;
     uint64_t size = 0x2000;
     if (!(bar0 & 0x1) && bar0 != 0xffffffffU && (bar0 & ~0xfU)) {
@@ -304,7 +397,7 @@ mapBARFromConfig(IOPCIDevice         * provider,
     {
         XHCI_Log("config fallback: %s BAR0, sizing it", phys ? "have" : "no");
         uint64_t base = phys, realSize = 0;
-        if (!sizeAndAssignBAR0(provider, &base, &realSize)) {
+        if (!sizeAndAssignBAR(provider, barReg, &base, &realSize)) {
             XHCI_Log("config fallback: BAR0 sizing failed");
             if (!phys) return false;
             // fall back to the hardcoded minimum for an assigned BAR whose size couldn't be determined
@@ -344,7 +437,8 @@ IOService *
 RavynXHCIPort::probe(IOService *provider, SInt32 *score)
 {
     IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
-    if (!pci && !isCompatible(provider, kDWC3Compatible) &&
+    if (!pci && provider->getProperty("pd-xhci-child") == NULL &&
+        !isCompatible(provider, kDWC3Compatible) &&
         !isCompatible(provider, kA733DWC3Compatible) &&
         strcmp(provider->getName(), kTegraXHCIName) != 0)
         return NULL;
@@ -672,7 +766,24 @@ bool RavynXHCIPort::start(IOService *provider)
 {
     if (!OSDynamicCast(IOPCIDevice, provider) && isCompatible(provider, kDWC3Compatible))
         waitForAdsp();
+    fBarReg = kIOPCIConfigBaseAddress0;
+    fPS4 = false;
+    fLogTag[0] = 0;
     fPCI = OSDynamicCast(IOPCIDevice, provider);
+    if (!fPCI && provider->getProperty("pd-xhci-child") != NULL) {
+        OSNumber *barNum = OSDynamicCast(OSNumber, provider->getProperty("pd-xhci-bar"));
+        IOService *up = provider->getProvider();
+        if (barNum) fBarReg = (UInt8)(kIOPCIConfigBaseAddress0 + 4 * barNum->unsigned32BitValue());
+        for (int depth = 0; up && depth < 4 && !fPCI; depth++, up = up->getProvider())
+            fPCI = OSDynamicCast(IOPCIDevice, up);
+        if (fPCI) {
+            snprintf(fLogTag, sizeof(fLogTag), "bar%u",
+                    (unsigned)((fBarReg - kIOPCIConfigBaseAddress0) / 4));
+            XHCI_Log("PS4 xHCI controller on BAR%u provider=%p pci=%p",
+                    (unsigned)((fBarReg - kIOPCIConfigBaseAddress0) / 4),
+                    provider, fPCI);
+        }
+    }
     fProvider = provider;
     fDMAMask = fPCI ? 0xFFFFFFFFFFFFFFFFULL : 0xFFFFFFFFULL;
     fNonCoherent = (fPCI == NULL);
@@ -719,15 +830,64 @@ bool RavynXHCIPort::start(IOService *provider)
         uint32_t classCode = fPCI->configRead32(kIOPCIConfigRevisionID) >> 8;
         XHCI_Log("start provider=%p pci%x,%x pciclass,%06x", provider, vendor, device, classCode);
 
-        fBARMap = mapUsableBAR(fPCI, kIOPCIConfigBaseAddress0);
-        if (!fBARMap) mapBARFromAssignedAddresses(fPCI, &fBARDesc, &fBARMap);
-        if (!fBARMap) mapBARFromConfig(fPCI, &fBARDesc, &fBARMap);
+        // PS4 southbridge xHCI controllers only DMA to the low 31 bits, and
+        // their interrupt is routed by the southbridge glue block outside the
+        // PCI function, so poll the event ring and hotplug ports instead.
+        if (vendor == 0x104d && (device == 0x90a4 || device == 0x90cf || device == 0x90de)) {
+            fPS4 = true;
+            fDMAMask = 0x7FFFFFFFULL;
+            UInt8 cap = 0;
+            if (fPCI->findPCICapability(kIOPCIMSICapability, &cap) && cap)
+                fPCI->configWrite16((UInt8)(cap + 2), fPCI->configRead16((UInt8)(cap + 2)) & ~1U);
+            cap = 0;
+            if (fPCI->findPCICapability(kIOPCIMSIXCapability, &cap) && cap)
+                fPCI->configWrite16((UInt8)(cap + 2), fPCI->configRead16((UInt8)(cap + 2)) & ~0x8000U);
+            XHCI_Log("PS4 xHCI: 31-bit DMA mask, polling interrupts");
+        }
+
+        fBARMap = mapUsableBAR(fPCI, fBarReg);
+        if (!fBARMap) mapBARFromAssignedAddresses(fPCI, fBarReg, &fBARDesc, &fBARMap);
+        if (!fBARMap) mapBARFromConfig(fPCI, fBarReg, &fBARDesc, &fBARMap);
     } else if (isCompatible(provider, kDWC3Compatible)) {
         if (!startDWC3(provider)) return false;
     } else if (isCompatible(provider, kA733DWC3Compatible)) {
         if (!startA733(provider)) return false;
     } else if (strcmp(provider->getName(), kTegraXHCIName) == 0) {
         if (!startTegra(provider)) return false;
+    }
+    if (fPS4 && fBARMap) {
+        UInt32 barIdx = (unsigned)((fBarReg - kIOPCIConfigBaseAddress0) / 4);
+        UInt32 barLo = fPCI->configRead32(fBarReg);
+        UInt32 barHi = fPCI->configRead32(fBarReg + 4);
+        UInt64 cfgPhys = barLo & ~0xFULL;
+
+        if ((barLo & 0x6) == 0x4)
+            cfgPhys |= (UInt64)barHi << 32;
+        XHCI_Log("PS4 xHCI BAR%u config=%08x:%08x phys=%016llx mapped=%016llx len=%llx",
+                barIdx, barHi, barLo, (unsigned long long)cfgPhys,
+                (unsigned long long)fBARMap->getPhysicalAddress(),
+                (unsigned long long)fBARMap->getLength());
+        if (!(barLo & 0x1) && cfgPhys && cfgPhys != (UInt64)fBARMap->getPhysicalAddress()) {
+            UInt64 len = (UInt64)fBARMap->getLength();
+            if (len < 0x2000)
+                len = 0x2000;
+            IOMemoryDescriptor *desc = IOMemoryDescriptor::withPhysicalAddress(
+                (IOPhysicalAddress)cfgPhys, (IOByteCount)len,
+                kIODirectionNone | kIOMemoryMapperNone);
+            IOMemoryMap *map = desc ? desc->map(kIOMapAnywhere) : NULL;
+            if (map) {
+                fBARMap->release();
+                if (fBARDesc) { fBARDesc->release(); fBARDesc = NULL; }
+                fBARMap = map;
+                fBARDesc = desc;
+                XHCI_Log("PS4 xHCI BAR%u remapped from config phys=%016llx len=%llx",
+                        barIdx, (unsigned long long)fBARMap->getPhysicalAddress(),
+                        (unsigned long long)fBARMap->getLength());
+            } else {
+                if (desc) desc->release();
+                XHCI_Log("PS4 xHCI BAR%u config remap failed", barIdx);
+            }
+        }
     }
     if (!fBARMap) {
         XHCI_Log("Failed to map BAR0!");
@@ -736,6 +896,15 @@ bool RavynXHCIPort::start(IOService *provider)
 
     fCapRegs = (volatile UInt8 *)fBARMap->getVirtualAddress();
     fBARLength = (UInt64)fBARMap->getLength();
+    if (fPS4) {
+        snprintf(fLogTag, sizeof(fLogTag), "bar%u/%llx",
+                (unsigned)((fBarReg - kIOPCIConfigBaseAddress0) / 4),
+                (unsigned long long)fBARMap->getPhysicalAddress());
+        XHCI_Log("PS4 xHCI BAR%u mapped phys=%016llx len=%llx",
+                (unsigned)((fBarReg - kIOPCIConfigBaseAddress0) / 4),
+                (unsigned long long)fBARMap->getPhysicalAddress(),
+                (unsigned long long)fBARLength);
+    }
 
     // nothing read here is trustworthy until the window decodes. a BAR in an unassigned bridge aperture
     // reads all ones, giving CAPLENGTH 0xff and doorbell/runtime pointers outside the mapping
@@ -798,7 +967,11 @@ bool RavynXHCIPort::start(IOService *provider)
 
     parseExtendedCapabilities();
 
-    if (!setupDCBAA() || !setupCommandRing() || !setupEventRing()) {
+    // CONFIG.MaxSlotsEn goes first, before the command ring is programmed, as in linux xhci_init()
+    opWrite32(XHCI_CONFIG, fMaxSlots);
+    XHCI_Log("CONFIG written=%x readback=%x", fMaxSlots, opRead32(XHCI_CONFIG));
+
+    if (!setupCommandRing() || !setupDCBAA() || !setupEventRing()) {
         XHCI_Log("ring/DCBAA setup failed");
         return false;
     }
@@ -825,7 +998,7 @@ bool RavynXHCIPort::start(IOService *provider)
         }
         fPCI->getInterruptType(irqSource, &irqType);
     }
-    fWorkLoop = (fEventWaitLock && (fPCI || fPlatformInterrupt)) ? IOWorkLoop::workLoop() : NULL;
+    fWorkLoop = (fEventWaitLock && (fPCI || fPlatformInterrupt) && !fPS4) ? IOWorkLoop::workLoop() : NULL;
     if (fWorkLoop) {
         fIrqSource = irqSource;
         fInterruptSource = IOInterruptEventSource::interruptEventSource(
@@ -842,11 +1015,6 @@ bool RavynXHCIPort::start(IOService *provider)
             XHCI_Log("interrupt source %d registration failed, event ring stays polling-only", irqSource);
         }
     }
-
-    // CONFIG.MaxSlotsEn
-    opWrite32(XHCI_CONFIG, fMaxSlots);
-    XHCI_Log("checkpoint after CONFIG write: USBCMD=%08x USBSTS=%08x",
-            opRead32(XHCI_USBCMD), opRead32(XHCI_USBSTS));
 
     // run
     opWrite32(XHCI_USBCMD, opRead32(XHCI_USBCMD) | XHCI_USBCMD_RS);
@@ -1202,15 +1370,24 @@ bool RavynXHCIPort::setupEventRing()
     erst[3] = 0;
     dmaFlush(erst, 16);
 
-    rtWrite32(XHCI_RT_IR0 + XHCI_IR_ERSTSZ, 1);
-    rtWrite64(XHCI_RT_IR0 + XHCI_IR_ERDP, ringBase);
-    rtWrite64(XHCI_RT_IR0 + XHCI_IR_ERSTBA, fERSTMem->getPhysicalAddress());
-    XHCI_Log("ERST entry base=%016llx size=%u ERSTBA=%016llx ERDP=%016llx",
+    // write the interrupter in the order linux xhci_add_interrupter() and the
+    // xhci spec use: ERSTSZ, then ERSTBA, then ERDP.  ERDP before ERSTBA can
+    // leave the controller with a stale event ring on some xHC revisions
+    UInt32 erstsz = rtRead32(XHCI_RT_IR0 + XHCI_IR_ERSTSZ);
+    rtWrite32(XHCI_RT_IR0 + XHCI_IR_ERSTSZ, (erstsz & ~0xFFFFU) | 1U);
+    UInt64 erstba = rtRead64(XHCI_RT_IR0 + XHCI_IR_ERSTBA);
+    rtWrite64(XHCI_RT_IR0 + XHCI_IR_ERSTBA,
+              (erstba & ~0x3FULL) | (fERSTMem->getPhysicalAddress() & ~0x3FULL));
+    rtWrite64(XHCI_RT_IR0 + XHCI_IR_ERDP, ringBase & ~0xFULL);
+    XHCI_Log("ERST entry base=%016llx size=%u ERSTSZ=%08x ERSTBA=%016llx ERDP=%016llx",
             (unsigned long long)ringBase, kRingTRBs,
+            rtRead32(XHCI_RT_IR0 + XHCI_IR_ERSTSZ),
             (unsigned long long)rtRead64(XHCI_RT_IR0 + XHCI_IR_ERSTBA),
             (unsigned long long)rtRead64(XHCI_RT_IR0 + XHCI_IR_ERDP));
 
-    // set IMAN.IE in case some silicon ties event posting to it
+    // IMAN.IE before RS, as linux xhci_run_finished() does.  PS4 leaves
+    // USBCMD.INTE clear, which gates interrupt generation, so this does not
+    // enable the Orbis-configured MSI while still letting event posting run.
     rtWrite32(XHCI_RT_IR0 + XHCI_IR_IMAN, XHCI_IMAN_IE);
     // the reset value moderates interrupts to one per millisecond, which every synchronous
     // transfer would pay for. Bulk TDs raise one event each, so nothing needs the delay
@@ -1525,40 +1702,60 @@ bool RavynXHCIPort::doCommand(UInt64 param, UInt32 status, UInt32 controlNoCycle
         UInt64 evParamDbg   = fEventRing[fEventRingDequeue].param;
         UInt32 evStatusDbg  = fEventRing[fEventRingDequeue].status;
         UInt32 evControlDbg = fEventRing[fEventRingDequeue].control;
+        XHCI_Log("doCommand timeout ring: CONFIG=%08x ERSTSZ=%08x ERSTBA=%016llx DCBAAP=%016llx",
+                opRead32(XHCI_CONFIG), rtRead32(XHCI_RT_IR0 + XHCI_IR_ERSTSZ),
+                (unsigned long long)rtRead64(XHCI_RT_IR0 + XHCI_IR_ERSTBA),
+                (unsigned long long)opRead64(XHCI_DCBAAP));
         XHCI_Log("doCommand timed out (type=%u) USBCMD=%08x USBSTS=%08x CRCR=%016llx "
-                "ERDP=%016llx IMAN=%08x deqIdx=%u expectCycle=%u eventAt[param=%016llx "
-                "status=%08x control=%08x]",
+                "ERDP=%016llx ownEv=%016llx ownCmd=%016llx IMAN=%08x deqIdx=%u expectCycle=%u "
+                "eventAt[param=%016llx status=%08x control=%08x]",
                 (unsigned)TRB_TYPE(controlNoCycle), usbcmd, usbsts,
-                (unsigned long long)crcr, (unsigned long long)erdp, iman,
+                (unsigned long long)crcr, (unsigned long long)erdp,
+                (unsigned long long)fEventRingMem->getPhysicalAddress(),
+                (unsigned long long)fCmdRingMem->getPhysicalAddress(), iman,
                 fEventRingDequeue, fEventRingCycle,
                 (unsigned long long)evParamDbg, evStatusDbg, evControlDbg);
     }
     return ok;
 }
 
-// abort the running command and wait for the ring to stop, the next doorbell restarts it at the following TRB
+// abort the running command and wait for the ring to stop, then point CRCR at the next TRB so the
+// next doorbell restarts the ring (xhci 1.2 4.6.1.2, as in Linux xhci_abort_cmd_ring)
 void RavynXHCIPort::abortCommandRing(unsigned type)
 {
+    UInt64 base = fCmdRingMem->getPhysicalAddress();
+    UInt64 nextDeq = (base + (UInt64)fCmdRingEnqueue * sizeof(XHCITRB)) & ~0xFULL;
+    UInt64 nextCrcr = nextDeq | (fCmdRingCycle ? XHCI_CRCR_RCS : 0);
     uint64_t deadline;
     UInt64 crcr = opRead64(XHCI_CRCR);
 
-    if (!(crcr & XHCI_CRCR_CRR))
-        return;
-    // the pointer bits are ignored while the ring runs, CA alone asks for the abort
-    opWrite64(XHCI_CRCR, XHCI_CRCR_CA);
-    clock_interval_to_deadline(5000, kMillisecondScale, &deadline);
-    while (mach_absolute_time() < deadline) {
+    if (crcr & XHCI_CRCR_CRR) {
+        // the pointer bits are ignored while the ring runs, pass the next pointer with CA
+        opWrite64(XHCI_CRCR, nextCrcr | XHCI_CRCR_CA);
+        clock_interval_to_deadline(5000, kMillisecondScale, &deadline);
+        while (mach_absolute_time() < deadline) {
+            serviceEventRing();
+            crcr = opRead64(XHCI_CRCR);
+            if (!(crcr & XHCI_CRCR_CRR))
+                break;
+            IOSleep(1);
+        }
+        // the aborted command's completion and the ring stopped event are drained above, neither matches a waiter
         serviceEventRing();
         crcr = opRead64(XHCI_CRCR);
-        if (!(crcr & XHCI_CRCR_CRR))
-            break;
-        IOSleep(1);
+        XHCI_Log("aborted stuck command (type=%u): ring %s, CRCR=%016llx",
+                type, (crcr & XHCI_CRCR_CRR) ? "still running" : "stopped",
+                (unsigned long long)crcr);
+    } else {
+        XHCI_Log("stuck command (type=%u): ring stopped, CRCR=%016llx", type,
+                (unsigned long long)crcr);
     }
-    // the aborted command's completion and the ring stopped event are drained above, neither matches a waiter
-    serviceEventRing();
     fCmdDonePending = false;
-    XHCI_Log("aborted stuck command (type=%u): ring %s, CRCR=%016llx", type,
-             (crcr & XHCI_CRCR_CRR) ? "still running" : "stopped", (unsigned long long)crcr);
+    // while stopped, a write sets the dequeue pointer and cycle; the next doorbell starts there
+    opWrite64(XHCI_CRCR, nextCrcr);
+    XHCI_Log("command ring restart CRCR=%016llx enq=%u cycle=%u readback=%016llx",
+            (unsigned long long)nextCrcr, fCmdRingEnqueue, fCmdRingCycle,
+            (unsigned long long)opRead64(XHCI_CRCR));
 }
 
 bool RavynXHCIPort::waitTransferEvent(UInt32 slotId, UInt32 epDCI, UInt8 *outCC, UInt32 timeoutMs,
@@ -1821,16 +2018,18 @@ bool RavynXHCIPort::resetAndEnumeratePort(UInt32 port0based)
 
     portWrite32(port0based, XHCI_PORTSC, ((portsc & ~XHCI_PORTSC_RW1CS) & ~XHCI_PORTSC_PED) | XHCI_PORTSC_PR);
     XHCI_PORT_LOG("after PR write", port0based);
-    XHCI_Log("Port %u: checkpoint right after PR write: USBCMD=%08x USBSTS=%08x",
-            port0based, opRead32(XHCI_USBCMD), opRead32(XHCI_USBSTS));
+    if (!fPS4)
+        XHCI_Log("Port %u: checkpoint right after PR write: USBCMD=%08x USBSTS=%08x",
+                port0based, opRead32(XHCI_USBCMD), opRead32(XHCI_USBSTS));
 
     for (int i = 0; i < 1000; i++) {
         portsc = portRead32(port0based, XHCI_PORTSC);
         if (portsc & XHCI_PORTSC_PED) { enabled = true; break; }
         IOSleep(2);
     }
-    XHCI_Log("Port %u: checkpoint after enable-poll (enabled=%d): USBCMD=%08x USBSTS=%08x",
-            port0based, enabled, opRead32(XHCI_USBCMD), opRead32(XHCI_USBSTS));
+    if (!fPS4)
+        XHCI_Log("Port %u: checkpoint after enable-poll (enabled=%d): USBCMD=%08x USBSTS=%08x",
+                port0based, enabled, opRead32(XHCI_USBCMD), opRead32(XHCI_USBSTS));
     XHCI_PORT_LOG("after enable poll", port0based);
     // clear change bits (RW1C) keeping PP, with PED forced to 0 since writing PED as 1 disables the port
     portWrite32(port0based, XHCI_PORTSC, (portsc & ~XHCI_PORTSC_PR) & ~XHCI_PORTSC_PED);
@@ -1867,7 +2066,7 @@ enumerate:
         return false;
     }
     UInt32 speed = preservedSpeed ? preservedSpeed : XHCI_PORTSC_SPEED(livePortsc);
-    XHCI_Log("Port %u enabled, speed=%u", port0based, speed);
+    XHCI_Log("Port %u enabled, speed=%u portsc=%08x", port0based, speed, livePortsc);
 
     if (speed == 0) {
         // skip an invalid port speed ID. Enable Slot on such a port times out and leaves stale ring state

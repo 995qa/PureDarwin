@@ -382,9 +382,16 @@ lapic_init(void)
 	    is_lapic_enabled ? "enabled" : "disabled",
 	    is_x2apic ? "extended" : "legacy",
 	    is_boot_processor ? "BSP" : "AP");
+#if defined(PUREDARWIN_PS4)
+	/* GoldHEN can run the loader on an AP, so accept any enabled LAPIC. */
+	if (!is_lapic_enabled) {
+		panic("Unexpected local APIC state");
+	}
+#else
 	if (!is_boot_processor || !is_lapic_enabled) {
 		panic("Unexpected local APIC state");
 	}
+#endif
 
 	/*
 	 * If x2APIC is available and not already enabled, enable it.

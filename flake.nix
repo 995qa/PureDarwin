@@ -7,7 +7,6 @@
     kc-tools.inputs.nixpkgs.follows = "xnu-loader/nixpkgs";
     xnu-loader.url = "github:PureDarwin/xnu-loader/xnu-12377";
     # the interim corecrypto fork, the submodule at external/corecrypto
-    self.submodules = true;
     corecrypto-src = {
       url = "path:./external/corecrypto";
       flake = false;

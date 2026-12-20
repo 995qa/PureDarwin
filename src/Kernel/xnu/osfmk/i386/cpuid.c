@@ -55,6 +55,13 @@ static  boolean_t       cpuid_dbg
 
 static void cpuid_determine_vendor(i386_cpu_info_t *info_p);
 
+#if defined(PUREDARWIN_EARLY_FB_MARK)
+#include <i386/postcode.h>
+#define PD_CPUID_TICK() pd_boot_mark_tick(7)
+#else
+#define PD_CPUID_TICK() do { } while (0)
+#endif
+
 /*
  * Leaf 2 cache descriptor encodings.
  */
@@ -359,6 +366,7 @@ cpuid_set_cache_info( i386_cpu_info_t * info_p )
 	unsigned int    dcnt = 0;
 
 	DBG("cpuid_set_cache_info(%p)\n", info_p);
+	PD_CPUID_TICK();
 
 	bzero( linesizes, sizeof(linesizes));
 
@@ -610,6 +618,7 @@ cpuid_set_cache_info( i386_cpu_info_t * info_p )
 		}
 	}
 	DBG("\n");
+	PD_CPUID_TICK();
 }
 
 static void
@@ -619,6 +628,7 @@ cpuid_set_generic_info(i386_cpu_info_t *info_p)
 	char            str[128], *p;
 
 	DBG("cpuid_set_generic_info(%p)\n", info_p);
+	PD_CPUID_TICK();
 
 	/* do cpuid 0 to get vendor */
 	cpuid_fn(0, reg);
@@ -634,6 +644,7 @@ cpuid_set_generic_info(i386_cpu_info_t *info_p)
 	 * cpuid_ven has to be valid before any of them run.
 	 */
 	cpuid_determine_vendor(info_p);
+	PD_CPUID_TICK();
 
 	/* get extended cpuid results */
 	cpuid_fn(0x80000000, reg);
@@ -732,6 +743,7 @@ cpuid_set_generic_info(i386_cpu_info_t *info_p)
 	info_p->cpuid_extfamily = bitfield32(reg[eax], 27, 20);
 	info_p->cpuid_brand     = bitfield32(reg[ebx], 7, 0);
 	info_p->cpuid_features  = quad(reg[ecx], reg[edx]);
+	PD_CPUID_TICK();
 
 	/*
 	 * Get "processor flag"; necessary for microcode update matching.
@@ -973,6 +985,8 @@ cpuid_set_generic_info(i386_cpu_info_t *info_p)
 		DBG("  EDX           : 0x%x\n", reg[edx]);
 	}
 
+	PD_CPUID_TICK();
+
 	if (info_p->cpuid_max_basic >= 0x15) {
 		/*
 		 * TCS/CCC frequency leaf:
@@ -1159,6 +1173,13 @@ cpuid_set_cpufamily(i386_cpu_info_t *info_p)
 		case CPUID_MODEL_AMD_MULLINS:           /* BEEMA, STEPPE EAGLE, CROWNED EAGLE */
 			cpufamily = CPUFAMILY_AMD_PUMA;
 			break;
+		case CPUID_MODEL_AMD_PS4_11:            /* launch PS4 */
+		case CPUID_MODEL_AMD_PS4_18:
+		case CPUID_MODEL_AMD_PS4_1A:
+		case CPUID_MODEL_AMD_PS4_41:            /* PS4 Pro */
+		case CPUID_MODEL_AMD_PS4_43:
+			cpufamily = CPUFAMILY_AMD_JAGUAR;
+			break;
 		}
 		break;
 	case 0x17:
@@ -1231,8 +1252,10 @@ cpuid_set_info(void)
 
     /* Perform pre-cpuid workarounds (since their effects impact values returned via cpuid) */
     cpuid_do_precpuid_was();
+    PD_CPUID_TICK();
 
     cpuid_set_generic_info(info_p);
+    PD_CPUID_TICK();
 
     cpuid_determine_vendor(info_p);
 
@@ -1248,6 +1271,7 @@ cpuid_set_info(void)
             info_p->cpuid_vendor, info_p->cpuid_family, info_p->cpuid_model,
             info_p->cpuid_stepping);
     }
+    PD_CPUID_TICK();
 
     info_p->cpuid_cpu_type = CPU_TYPE_X86;
 
@@ -1288,6 +1312,7 @@ cpuid_set_info(void)
         info_p->thread_count = 1;
         cpuid_set_cache_info(info_p);
     } else {
+        PD_CPUID_TICK();
         switch (info_p->cpuid_cpufamily) {
             case CPUFAMILY_INTEL_PENRYN:
             // msr 0x35 is intel only and faults on amd, which hung family 14h before the console
@@ -1360,6 +1385,7 @@ cpuid_set_info(void)
         }
     }
 
+    PD_CPUID_TICK();
     DBG("cpuid_set_info():\n");
     DBG("  core_count   : %d\n", info_p->core_count);
     DBG("  thread_count : %d\n", info_p->thread_count);
@@ -1369,9 +1395,12 @@ cpuid_set_info(void)
     info_p->cpuid_model_string = ""; /* deprecated */
 
     /* Init CPU LBRs */
+    PD_CPUID_TICK();
     i386_lbr_init(info_p, true);
+    PD_CPUID_TICK();
 
     do_cwas(info_p, FALSE);
+    PD_CPUID_TICK();
 }
 
 static struct table {

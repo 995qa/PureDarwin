@@ -94,6 +94,9 @@
   PDNVLoader = "Graphics";
   PDNVUVM = "Graphics";
   PDPowerVR = "Graphics";
+  PDPS4BlockDevice = "Storage";
+  PDPS4Framebuffer = "Graphics";
+  PDPS4PlatformExpert = "Platform";
   PDQcomBattMgr = "Platform/Qualcomm";
   PDQcomGeniI2C = "Bus";
   PDQcomGlink = "Platform/Qualcomm";

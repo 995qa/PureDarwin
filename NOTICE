@@ -39,9 +39,11 @@ This includes, among others:
   kernel collection tooling, the in-kernel FreeBSD/Linux compatibility layer
   (fbsdkpi) and the glue that runs drivers on it.
 - Drivers and kernel extensions with the PD prefix (PDArmPlatformExpert,
-  PDIOSurface, PDGOP, PDAmdGPU, PDNVLoader, PDNVUVM, PDDRM*, PDACPIPlatform and
-  the rest), the ext4 driver, and the Ravyn* storage and USB drivers described
-  in section 3.
+  PDIOSurface, PDGOP, PDAmdGPU, PDNVLoader, PDNVUVM, PDDRM*, PDACPIPlatform,
+  PDPS4PlatformExpert, PDPS4BlockDevice and the rest), the ext4 driver, and the
+  Ravyn* storage and USB drivers described in section 3.
+- The PS4 port: the GoldHEN PayLoader ELF loader under src/Boards/ps4, the
+  PS4 image target it feeds, and the host payload sender script.
 - The frameworks PureDarwin implements or completes: AppKit, Foundation,
   CoreFoundation, CoreGraphics, CoreText, QuartzCore, OpenGL/CGL, Metal and
   the others under src/Frameworks, as far as their files carry PureDarwin's

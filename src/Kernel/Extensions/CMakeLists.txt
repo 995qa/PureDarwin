@@ -21,6 +21,9 @@ if(PUREDARWIN_ARCH STREQUAL "x86_64")
     add_subdirectory(Platform/AppleAPIC)
     add_subdirectory(Platform/AppleI386GenericPlatform)
     add_subdirectory(Platform/AppleI386PCI)
+    add_subdirectory(Platform/PDPS4PlatformExpert)
+    add_subdirectory(Storage/PDPS4BlockDevice)
+    add_subdirectory(Graphics/PDPS4Framebuffer)
     add_subdirectory(Storage/AppleIntelPIIXATA)
     add_subdirectory(Input/ApplePS2Controller)
     add_subdirectory(Storage/IOATAFamily)
@@ -240,6 +243,7 @@ if(PUREDARWIN_ARCH STREQUAL "x86_64")
         AppleAPIC AppleI386GenericPlatform AppleI386PCI AppleIntelPIIXATA
         ApplePS2Controller IOACPIFamily IOATAFamily IOATABlockStorage.kext
         PDACPIPlatform PDHyperV.kext
+        PDPS4PlatformExpert PDPS4BlockDevice.kext PDPS4Framebuffer.kext
     )
 endif()
 

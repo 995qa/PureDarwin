@@ -3234,6 +3234,13 @@ void vcattach(void); /* XXX gcc 4 warning cleanup */
 void
 vcattach(void)
 {
+#if defined(PUREDARWIN_PS4)
+	static boolean_t vc_early_attached = FALSE;
+
+	if (vc_early_attached) {
+		return;
+	}
+#endif
 	vm_initialized = TRUE;
 	// read now, the panic path should not parse boot-args
 	PE_parse_boot_argn("pd_panic_full", &gc_panic_full, sizeof(gc_panic_full));
@@ -3281,6 +3288,11 @@ vcattach(void)
 				vc_draw_char( '\r' );
 			}
 		}
+#if defined(PUREDARWIN_PS4)
+		// no serial port on PS4: route kprintf/printf/panic output to the panel
+		(void)switch_to_video_console();
+		vc_early_attached = TRUE;
+#endif
 	}
 }
 

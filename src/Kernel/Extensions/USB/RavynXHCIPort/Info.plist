@@ -24,6 +24,39 @@
     <string>1.0.0</string>
     <key>IOKitPersonalities</key>
     <dict>
+        <key>PS4 XHCI Split</key>
+        <dict>
+            <key>CFBundleIdentifier</key>
+            <string>com.ravynos.driver.RavynXHCIPort</string>
+            <key>IOClass</key>
+            <string>RavynXHCIPortMux</string>
+            <key>IONameMatch</key>
+            <array>
+                <string>pci104d,90a4</string>
+                <string>pci104d,90cf</string>
+                <string>pci104d,90de</string>
+            </array>
+            <key>IOProbeScore</key>
+            <integer>20000</integer>
+            <key>IOProviderClass</key>
+            <string>IOPCIDevice</string>
+        </dict>
+        <key>PS4 XHCI Controller</key>
+        <dict>
+            <key>CFBundleIdentifier</key>
+            <string>com.ravynos.driver.RavynXHCIPort</string>
+            <key>IOClass</key>
+            <string>RavynXHCIPort</string>
+            <key>IOPropertyMatch</key>
+            <dict>
+                <key>pd-xhci-child</key>
+                <true/>
+            </dict>
+            <key>IOProbeScore</key>
+            <integer>6000</integer>
+            <key>IOProviderClass</key>
+            <string>IOService</string>
+        </dict>
         <key>Generic XHCI</key>
         <dict>
             <key>CFBundleIdentifier</key>

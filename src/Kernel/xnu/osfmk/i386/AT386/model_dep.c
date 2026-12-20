@@ -618,7 +618,9 @@ machine_init(void)
 	/*
 	 * Initialize EFI runtime services.
 	 */
+#if !defined(PUREDARWIN_PS4)
 	efi_init();
+#endif
 
 	smp_init();
 
@@ -1909,6 +1911,10 @@ efi_get_cfgtbl_by_guid(EFI_GUID *guidp)
 	boot_args *args = (boot_args *)PE_state.bootArgs;
 	EFI_SYSTEM_TABLE_64 *estp;
 	uint32_t i, hdr_cksum, cksum;
+
+	if (args->efiSystemTable == 0) {
+		return 0;
+	}
 
 	estp = (EFI_SYSTEM_TABLE_64 *)efi_efiboot_virtual_to_physmap_virtual(args->efiSystemTable);
 

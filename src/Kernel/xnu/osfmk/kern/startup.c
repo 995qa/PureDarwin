@@ -592,6 +592,13 @@ kernel_bootstrap(void)
 	kernel_bootstrap_log("vm_mem_bootstrap");
 	vm_mem_bootstrap();
 
+#if defined(PUREDARWIN_PS4)
+	{
+		extern void vcattach(void);
+		vcattach();
+	}
+#endif
+
 	machine_info.memory_size = (uint32_t)mem_size;
 #if XNU_TARGET_OS_OSX
 	machine_info.max_mem = max_mem_actual;

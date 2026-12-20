@@ -132,6 +132,12 @@
 #include <os/atomic_private.h>
 #include <os/log.h>
 
+#if defined(PUREDARWIN_EARLY_FB_MARK) && defined(__x86_64__)
+extern void pd_boot_mark_tick(uint32_t band);
+#define PD_SCHED_TICK(band) pd_boot_mark_tick(band)
+#else
+#define PD_SCHED_TICK(band) do {} while (0)
+#endif
 
 struct sched_statistics PERCPU_DATA(sched_stats);
 bool sched_stats_active;
@@ -450,9 +456,13 @@ __startup_func
 static void
 sched_init(void)
 {
+	PD_SCHED_TICK(46);
 	SCHED(init)();
+	PD_SCHED_TICK(46);
 	SCHED(pset_init)(sched_boot_pset);
+	PD_SCHED_TICK(46);
 	SCHED(rt_init_pset)(sched_boot_pset);
+	PD_SCHED_TICK(46);
 
 #if __AMP__
 	/*
@@ -503,6 +513,7 @@ sched_init(void)
 #if !SCHED_TEST_HARNESS
 	boolean_t direct_handoff = FALSE;
 	kprintf("Scheduler: Default of %s\n", SCHED(sched_name));
+	PD_SCHED_TICK(46);
 
 	if (!PE_parse_boot_argn("sched_pri_decay_limit", &sched_pri_decay_band_limit, sizeof(sched_pri_decay_band_limit))) {
 		/* No boot-args, check in device tree */
@@ -513,28 +524,35 @@ sched_init(void)
 			sched_pri_decay_band_limit = DEFAULT_DECAY_BAND_LIMIT;
 		}
 	}
+	PD_SCHED_TICK(46);
 
 	kprintf("Setting scheduler priority decay band limit %d\n", sched_pri_decay_band_limit);
+	PD_SCHED_TICK(46);
 
 	if (PE_parse_boot_argn("sched_debug", &sched_debug_flags, sizeof(sched_debug_flags))) {
 		kprintf("Scheduler: Debug flags 0x%08x\n", sched_debug_flags);
 	}
+	PD_SCHED_TICK(46);
 	strlcpy(sched_string, SCHED(sched_name), sizeof(sched_string));
+	PD_SCHED_TICK(46);
 
 #if __arm64__
 	clock_interval_to_absolutetime_interval(expecting_ipi_wfe_timeout_usec, NSEC_PER_USEC, &expecting_ipi_wfe_timeout_mt);
 #endif /* __arm64__ */
 
 	sched_timer_deadline_tracking_init();
+	PD_SCHED_TICK(46);
 
 	if (PE_parse_boot_argn("direct_handoff", &direct_handoff, sizeof(direct_handoff))) {
 		allow_direct_handoff = direct_handoff;
 	}
+	PD_SCHED_TICK(46);
 
 #if DEVELOPMENT || DEBUG
 	if (PE_parse_boot_argn("enable_skstsct", &enable_task_set_cluster_type, sizeof(enable_task_set_cluster_type))) {
 		system_ecore_only = (enable_task_set_cluster_type == 2);
 	}
+	PD_SCHED_TICK(46);
 #endif /* DEVELOPMENT || DEBUG */
 #endif /* !SCHED_TEST_HARNESS */
 }
@@ -559,6 +577,7 @@ sched_timebase_init(void)
 void
 sched_timeshare_init(void)
 {
+	PD_SCHED_TICK(47);
 	/*
 	 * Calculate the timeslicing quantum
 	 * in us.
@@ -569,6 +588,7 @@ sched_timeshare_init(void)
 	std_quantum_us = (1000 * 1000) / default_preemption_rate;
 
 	printf("standard timeslicing quantum is %d us\n", std_quantum_us);
+	PD_SCHED_TICK(47);
 
 	if (default_bg_preemption_rate < 1) {
 		default_bg_preemption_rate = DEFAULT_BG_PREEMPTION_RATE;
@@ -576,10 +596,14 @@ sched_timeshare_init(void)
 	bg_quantum_us = (1000 * 1000) / default_bg_preemption_rate;
 
 	printf("standard background quantum is %d us\n", bg_quantum_us);
+	PD_SCHED_TICK(47);
 
 	load_shift_init();
+	PD_SCHED_TICK(47);
 	preempt_pri_init();
+	PD_SCHED_TICK(47);
 	os_atomic_store(&sched_tick, 0, relaxed);
+	PD_SCHED_TICK(47);
 }
 
 void
@@ -748,13 +772,16 @@ load_shift_init(void)
 
 	uint32_t        sched_decay_penalty = 1;
 
+	PD_SCHED_TICK(48);
 	if (PE_parse_boot_argn("sched_decay_penalty", &sched_decay_penalty, sizeof(sched_decay_penalty))) {
 		kprintf("Overriding scheduler decay penalty %u\n", sched_decay_penalty);
 	}
+	PD_SCHED_TICK(48);
 
 	if (PE_parse_boot_argn("sched_decay_usage_age_factor", &sched_decay_usage_age_factor, sizeof(sched_decay_usage_age_factor))) {
 		kprintf("Overriding scheduler decay usage age factor %u\n", sched_decay_usage_age_factor);
 	}
+	PD_SCHED_TICK(48);
 
 	if (sched_decay_penalty == 0) {
 		/*
@@ -784,6 +811,7 @@ load_shift_init(void)
 			*p++ = k;
 		}
 	}
+	PD_SCHED_TICK(48);
 }
 
 static void
@@ -791,13 +819,16 @@ preempt_pri_init(void)
 {
 	bitmap_t *p = sched_preempt_pri;
 
+	PD_SCHED_TICK(49);
 	for (int i = BASEPRI_FOREGROUND; i < MINPRI_KERNEL; ++i) {
 		bitmap_set(p, i);
 	}
+	PD_SCHED_TICK(49);
 
 	for (int i = BASEPRI_PREEMPT; i <= MAXPRI; ++i) {
 		bitmap_set(p, i);
 	}
+	PD_SCHED_TICK(49);
 }
 
 #endif /* CONFIG_SCHED_TIMESHARE_CORE */

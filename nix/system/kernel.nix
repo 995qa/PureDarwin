@@ -17,6 +17,20 @@ let
     extraCmakeFlags = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux
       [ "-DPUREDARWIN_XNU_CTF_TOOLS=${dtraceCtfHost}/bin" ];
   };
+  # PS4 bring-up kernel: the same RELEASE kernel with early framebuffer
+  # progress marks enabled so early boot is visible on the TV.
+  kernelPs4Build = mkPureDarwinBuild {
+    pname = "puredarwin-kernel-ps4";
+    src = kernelSource;
+    buildTargets = [ "xnu" ];
+    enableUserspace = false;
+    installUserland = false;
+    installKernel = true;
+    xnuKernelConfig = "RELEASE";
+    xnuExtraCflags = "-DPUREDARWIN_EARLY_FB_MARK -DPUREDARWIN_PS4";
+    extraCmakeFlags = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux
+      [ "-DPUREDARWIN_XNU_CTF_TOOLS=${dtraceCtfHost}/bin" ];
+  };
   # the release kernel's dSYM, for lldb and xnu's lldbmacros on the host; its symbols
   # match the KC kernel's addresses, lldb needs it loaded by file
   kernelDsymBuild = kernelBuild.overrideAttrs (old: {
@@ -112,5 +126,5 @@ let
     '';
   };
 in
-{ inherit kernelBuild kernelDebugBuild kernelDsymBuild kextBuilds kextDirs kextsBuild kextsOnlyArgs mkKext
+{ inherit kernelBuild kernelDebugBuild kernelDsymBuild kernelPs4Build kextBuilds kextDirs kextsBuild kextsOnlyArgs mkKext
     xnuHeadersArm64Build xnuHeadersBuild xnuHeadersPostPatch; }
