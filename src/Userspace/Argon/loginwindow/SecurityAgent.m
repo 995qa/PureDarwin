@@ -11,11 +11,13 @@
 //
 // pdauthd also names the requesting user, from the uid in the request's audit token, and that user's look:
 // PDAUTH_USER (short name, filled into the name field), PDAUTH_REALNAME, PDAUTH_DARK, PDAUTH_ACCENT and
-// PDAUTH_PICTURE (one of the system's desktop pictures by name). The dialog is drawn the way loginwindow draws
+// PDAUTH_BACKDROP (a descriptor with the user's desktop in small, as plain pixels) or without that PDAUTH_PICTURE
+// (one of the system's desktop pictures by name). The dialog is drawn the way loginwindow draws
 // the login screen (LoginStyle.m): the frosted picture, the round face, pill-shaped fields and glass buttons.
 
 #import <AppKit/AppKit.h>
 #import "LoginStyle.h"
+#import "PDBackdrop.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -186,11 +188,36 @@ static BOOL utf8Fits(NSString *s, NSUInteger max)
     (void)screen;
 }
 
+// the Dock's small copy of the desktop, nil when there is none or it is short
+static NSImage *backdrop(void)
+{
+    const char *number = getenv("PDAUTH_BACKDROP");
+    uint8_t bytes[PD_BACKDROP_BYTES];
+    int fd = number != NULL ? atoi(number) : -1;
+    ssize_t got = fd > 4 ? pread(fd, bytes, sizeof(bytes), 0) : -1;
+
+    if (fd > 4)
+        close(fd);
+    if (got != (ssize_t)sizeof(bytes))
+        return nil;
+    NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:PD_BACKDROP_WIDTH
+        pixelsHigh:PD_BACKDROP_HEIGHT bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+        colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:PD_BACKDROP_WIDTH * 4 bitsPerPixel:32] autorelease];
+    for (int y = 0, i = 0; y < PD_BACKDROP_HEIGHT; y++) {
+        uint8_t *out = [rep bitmapData] + y * [rep bytesPerRow];
+        for (int x = 0; x < PD_BACKDROP_WIDTH; x++, i += 3, out += 4)
+            memcpy(out, bytes + i, 3), out[3] = 255;
+    }
+    NSImage *image = [[[NSImage alloc] initWithSize:NSMakeSize(PD_BACKDROP_WIDTH, PD_BACKDROP_HEIGHT)] autorelease];
+    [image addRepresentation:rep];
+    return image;
+}
+
 - (void)loadPicture:(NSString *)name
 {
     NSString *path = [[@"/System/Library/Desktop Pictures" stringByAppendingPathComponent:name ?: @"Sunset"]
                       stringByAppendingPathExtension:@"jpg"];
-    NSImage *picture = [[[NSImage alloc] initWithContentsOfFile:path] autorelease];
+    NSImage *picture = backdrop() ?: [[[NSImage alloc] initWithContentsOfFile:path] autorelease];
 
     if (picture == nil && name != nil)
         picture = [[[NSImage alloc] initWithContentsOfFile:@"/System/Library/Desktop Pictures/Sunset.jpg"] autorelease];
@@ -556,10 +583,12 @@ main(int argc, char *argv[])
         AgentView *view = [[AgentView alloc] initWithFrame:NSMakeRect(0, 0, PANEL_WIDTH, 100)];
         // the title never comes from the program: a program can be named anything (see the Finder exception below)
         // only the system's own Finder, at the one path only root can put a program, is named in the title
-        // and Settings, at the path under /Applications only root can change
+        // and Settings, at the path under /Applications only root can change, and Installer beside Finder
         BOOL finder = [program isEqualToString:@"/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"];
         BOOL settings = [program isEqualToString:@"/Applications/Settings.app/Contents/MacOS/Settings"];
+        BOOL installer = [program isEqualToString:@"/System/Library/CoreServices/Installer.app/Contents/MacOS/Installer"];
         view->_title = [(finder ? @"Finder wants to make changes." :
+            installer ? @"Installer wants to install new software." :
             settings ? @"Settings wants to change a system-wide setting." : @"Administrator authorization") retain];
 
         NSMutableArray *info = [NSMutableArray array];

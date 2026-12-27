@@ -21,6 +21,7 @@ uint32_t notify_get_state(int token, uint64_t *state64);
 uint32_t notify_cancel(int token);
 #endif
 #import "SettingsData.h"
+#import "PDAccessibilityState.h"
 #include "amdgpu_ids.h"
 #include "pdsys.h"
 #include <errno.h>
@@ -77,9 +78,42 @@ BOOL PDWindowStyleEnabled(NSString *key)
     return value ? [value boolValue] : YES;
 }
 
+// None turns PDWindowShadows off, the others are PDWindowShadowSize, nil for Default
+NSArray *PDWindowShadowNames(void)
+{
+    return @[ @"None", @"Subtle", @"Default", @"Strong" ];
+}
+
+NSUInteger PDWindowShadowChoice(void)
+{
+    id size = PDGlobalPref(@"PDWindowShadowSize");
+    NSUInteger i = [size isKindOfClass:[NSString class]] ? [PDWindowShadowNames() indexOfObject:size] : NSNotFound;
+
+    if (!PDWindowStyleEnabled(@"PDWindowShadows"))
+        return 0;
+    return i == NSNotFound || i == 0 ? 2 : i;
+}
+
+void PDSetWindowShadowChoice(NSUInteger choice)
+{
+    PDSetGlobalPref(@"PDWindowShadows", choice == 0 ? @NO : nil);
+    PDSetGlobalPref(@"PDWindowShadowSize", choice == 1 || choice == 3 ? PDWindowShadowNames()[choice] : nil);
+}
+
+// blur, offset and alpha go in bytes 1 to 3 of the compositor's state, 0 means its default (28, 10, 90)
+static uint64_t shadowBytes(NSUInteger choice)
+{
+    if (choice == 1)
+        return (16ull << 8) | (5ull << 16) | (55ull << 24);
+    if (choice == 3)
+        return (40ull << 8) | (14ull << 16) | (150ull << 24);
+    return 0;
+}
+
 void PDPushWindowStyle(void)
 {
-    uint64_t style = (PDWindowStyleEnabled(@"PDWindowRoundedCorners") ? 0 : 1) | (PDWindowStyleEnabled(@"PDWindowShadows") ? 0 : 2);
+    NSUInteger shadow = PDWindowShadowChoice();
+    uint64_t style = (PDWindowStyleEnabled(@"PDWindowRoundedCorners") ? 0 : 1) | (shadow == 0 ? 2 : 0) | shadowBytes(shadow);
     int token;
 
     if (notify_register_check("org.puredarwin.WindowServer.windowstyle", &token) != NOTIFY_STATUS_OK)
@@ -87,6 +121,70 @@ void PDPushWindowStyle(void)
     notify_set_state(token, style);
     notify_post("org.puredarwin.WindowServer.windowstyle");
     notify_cancel(token);
+}
+
+#define ACCESSIBILITY_DOMAIN @"com.apple.universalaccess"
+
+BOOL PDAccessibilityEnabled(NSString *key)
+{
+    id value = PDPref(ACCESSIBILITY_DOMAIN, key);
+
+    return [value respondsToSelector:@selector(boolValue)] && [value boolValue];
+}
+
+// the compositor runs as root and cannot read a person's choices, the menu bar sends the same ones at login
+static void pushAccessibility(void)
+{
+    int token;
+
+    if (notify_register_check(PDAccessibilityStateName, &token) != NOTIFY_STATUS_OK)
+        return;
+    notify_set_state(token, PDAccessibilityState());
+    notify_post(PDAccessibilityStateName);
+    notify_cancel(token);
+}
+
+static void accessibilityChanged(void)
+{
+    pushAccessibility();
+    // AppKit reads the switches again in every app
+    [[NSDistributedNotificationCenter defaultCenter] postNotificationName:@"org.puredarwin.accessibility.display" object:nil];
+}
+
+void PDSetAccessibility(NSString *key, BOOL on)
+{
+    PDSetPref(ACCESSIBILITY_DOMAIN, key, on ? @YES : nil);
+    accessibilityChanged();
+}
+
+double PDAccessibilityNumber(NSString *key)
+{
+    id value = PDPref(ACCESSIBILITY_DOMAIN, key);
+
+    return [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : 0;
+}
+
+void PDSetAccessibilityNumber(NSString *key, NSNumber *value)
+{
+    PDSetPref(ACCESSIBILITY_DOMAIN, key, value);
+    pushAccessibility();
+}
+
+BOOL PDKeyboardNavigation(void)
+{
+    return ([PDGlobalPref(@"AppleKeyboardUIMode") intValue] & 2) != 0;
+}
+
+void PDSetKeyboardNavigation(BOOL on)
+{
+    PDSetGlobalPref(@"AppleKeyboardUIMode", on ? @2 : nil);
+    accessibilityChanged();
+}
+
+void PDSetKeyRepeat(NSString *key, NSNumber *steps)
+{
+    PDSetGlobalPref(key, steps);
+    pushAccessibility();
 }
 
 static NSString *sysctlString(const char *name)

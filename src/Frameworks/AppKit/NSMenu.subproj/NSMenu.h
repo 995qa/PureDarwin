@@ -27,6 +27,7 @@ NS_ASSUME_NONNULL_BEGIN
     id<NSMenuDelegate> _delegate;
     int _DBusItemID;
     NSInteger _userInterfaceLayoutDirection;
+    void *_reserved; // SWT gives the live app menu a subclass with one more pointer, malloc rounds up to fit it
 }
 
 + (void)popUpContextMenu:(NSMenu *)menu withEvent:(NSEvent *)event forView:(NSView *)view;
@@ -44,20 +45,20 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (nullable NSMenu *)supermenu;
 - (NSString *)title;
-- (int)numberOfItems;
+- (NSInteger)numberOfItems;
 - (NSArray<NSMenuItem *> *)itemArray;
 - (BOOL)autoenablesItems;
 
-- (NSMenuItem *)itemAtIndex:(int)index;
-- (nullable NSMenuItem *)itemWithTag:(int)tag;
+- (NSMenuItem *)itemAtIndex:(NSInteger)index;
+- (nullable NSMenuItem *)itemWithTag:(NSInteger)tag;
 - (nullable NSMenuItem *)itemWithTitle:(NSString *)title;
 
-- (int)indexOfItem:(NSMenuItem *)item;
-- (int)indexOfItemWithTag:(int)tag;
-- (int)indexOfItemWithTitle:(NSString *)title;
-- (int)indexOfItemWithRepresentedObject:(id)object;
-- (int)indexOfItemWithTarget:(id)target andAction:(SEL)action;
-- (int)indexOfItemWithSubmenu:(NSMenu *)menu;
+- (NSInteger)indexOfItem:(NSMenuItem *)item;
+- (NSInteger)indexOfItemWithTag:(NSInteger)tag;
+- (NSInteger)indexOfItemWithTitle:(NSString *)title;
+- (NSInteger)indexOfItemWithRepresentedObject:(id)object;
+- (NSInteger)indexOfItemWithTarget:(id)target andAction:(SEL)action;
+- (NSInteger)indexOfItemWithSubmenu:(NSMenu *)menu;
 
 - (void)setSupermenu:(NSMenu *)value;
 - (void)setTitle:(NSString *)title;
@@ -68,10 +69,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)removeAllItems; // private, don't use outside framework
 - (void)removeItem:(NSMenuItem *)item;
-- (void)removeItemAtIndex:(int)index;
+- (void)removeItemAtIndex:(NSInteger)index;
 
-- (void)insertItem:(NSMenuItem *)item atIndex:(int)index;
-- (NSMenuItem *)insertItemWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)keyEquivalent atIndex:(int)index;
+- (void)insertItem:(NSMenuItem *)item atIndex:(NSInteger)index;
+- (NSMenuItem *)insertItemWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)keyEquivalent atIndex:(NSInteger)index;
 
 - (void)setSubmenu:(NSMenu *)submenu forItem:(NSMenuItem *)item;
 

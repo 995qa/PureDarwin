@@ -53,6 +53,7 @@ static NSRect visibleFrameForFrame(NSRect frame) {
 // id return mismatches a void or floating point method, which wasm traps and other targets get away with
 @interface NSObject (PDDeclaredHere)
 -(int)_drainPipe; // AppKit/NSApplication.m
+-(int)_wakeUp; // AppKit/NSApplication.m
 -(void)_propertiesFromMode:(CGDisplayModeRef)mode colorSpace:(CGColorSpaceRef)cs displayID:(CGDirectDisplayID)displayID; // AppKit/NSScreen.m
 -(NSSelectInputSource *)inputSource; // AppKit/NSApplication.m
 @end
@@ -71,6 +72,10 @@ static void displayReconfigured(CGDirectDisplayID display, CGDisplayChangeSummar
         return;
     [(NSDisplay *)userInfo performSelectorOnMainThread:@selector(_screenParametersChanged) withObject:nil waitUntilDone:NO];
 }
+
+@interface NSDraggingManager (PDWaitingDrags)
+- (void)_pdStartWaitingDrags;
+@end
 
 @implementation NSDisplay
 
@@ -175,7 +180,7 @@ static NSRect frameForDisplay(CGDirectDisplayID display) {
     return [NSArray arrayWithArray:_screens];
 }
 
--(uint32_t)depth { return _depth; }
+-(NSWindowDepth)depth { return _depth; }
 
 -(NSPasteboard *)pasteboardWithName:(NSString *)name {
    /* Pasteboards are process-local here; NSPasteboard owns the registry. */
@@ -282,6 +287,10 @@ static NSRect frameForDisplay(CGDirectDisplayID display) {
     if(source!=nil)
      [[NSRunLoop currentRunLoop] removeInputSource:source forMode:mode];
 
+    // a drag session begun while the last event was handled takes the ones queued behind it
+    if(dequeue && pthread_main_np())
+     [[NSDraggingManager draggingManager] _pdStartWaitingDrags];
+
     pthread_mutex_lock(&_eventQueueLock);
     // events outside the mask stay queued for a later call, as on macOS
     NSUInteger index=0;
@@ -316,7 +325,7 @@ static NSRect frameForDisplay(CGDirectDisplayID display) {
 -(void)discardEventsMatchingMask:(NSEventMask)mask beforeEvent:(NSEvent *)event {
    pthread_mutex_lock(&_eventQueueLock);
 
-   int count=[_eventQueue count];
+   NSInteger count=[_eventQueue count];
 
    while(--count>=0){
     NSEvent *check=[_eventQueue objectAtIndex:count];
@@ -361,6 +370,28 @@ static NSUInteger lastModifierFlags;
    else
     [_eventQueue addObject:event];
    pthread_mutex_unlock(&_eventQueueLock);
+   // a timer, an observer or another thread may post while the loop waits, which only an input ends
+   [NSApp _wakeUp];
+}
+
+// merges with motion still waiting at the end of the queue: every event is followed by a display, so a view slower
+// than the pointer's reports kept following a drag long after the button was up
+-(void)_postMouseMotion:(NSEvent *)event {
+   NSEventType type=[event type];
+
+   if(type==NSMouseMoved || type==NSLeftMouseDragged || type==NSRightMouseDragged || type==NSOtherMouseDragged){
+    pthread_mutex_lock(&_eventQueueLock);
+
+    NSEvent *last=[_eventQueue lastObject];
+
+    if([last type]==type && [last windowNumber]==[event windowNumber] && [last modifierFlags]==[event modifierFlags]){
+     event=[NSEvent mouseEventWithType:type location:[event locationInWindow] modifierFlags:[event modifierFlags] window:[event window]
+                            clickCount:0 deltaX:[last deltaX]+[event deltaX] deltaY:[last deltaY]+[event deltaY]];
+     [_eventQueue removeLastObject];
+    }
+    pthread_mutex_unlock(&_eventQueueLock);
+   }
+   [self postEvent:event atStart:NO];
 }
 
 -(BOOL)containsAndRemovePeriodicEvents {
@@ -368,7 +399,7 @@ static NSUInteger lastModifierFlags;
 
    pthread_mutex_lock(&_eventQueueLock);
 
-   int  count=[_eventQueue count];
+   NSInteger  count=[_eventQueue count];
 
    while(--count>=0){
     if([(NSEvent *)[_eventQueue objectAtIndex:count] type]==NSPeriodic){
@@ -382,7 +413,7 @@ static NSUInteger lastModifierFlags;
    return result;
 }
 
--(unsigned)modifierForDefault:(NSString *)key:(unsigned)standard {
+-(NSUInteger)modifierForDefault:(NSString *)key:(NSUInteger)standard {
    NSDictionary *modmap=[[NSUserDefaults standardUserDefaults] dictionaryForKey:@"NSModifierFlagMapping"];
    NSString     *remap=[modmap objectForKey:key];
 
@@ -523,11 +554,11 @@ static NSUInteger lastModifierFlags;
 }
 
 // the panels are AppKit windows on every display, these stay for callers of the older display API
--(int)savePanel:(NSSavePanel *)savePanel runModalForDirectory:(NSString *)directory file:(NSString *)file {
+-(NSInteger)savePanel:(NSSavePanel *)savePanel runModalForDirectory:(NSString *)directory file:(NSString *)file {
    return [savePanel runModalForDirectory:directory file:file];
 }
 
--(int)openPanel:(NSOpenPanel *)openPanel runModalForDirectory:(NSString *)directory file:(NSString *)file types:(NSArray *)types {
+-(NSInteger)openPanel:(NSOpenPanel *)openPanel runModalForDirectory:(NSString *)directory file:(NSString *)file types:(NSArray *)types {
    return [openPanel runModalForDirectory:directory file:file types:types];
 }
 

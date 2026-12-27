@@ -43,8 +43,9 @@ typedef enum {
     NSRect _extraLineFragmentUsedRect;
     NSTextContainer *_extraLineFragmentTextContainer;
 
-    unsigned _rectCacheCapacity, _rectCacheCount;
+    NSUInteger _rectCacheCapacity, _rectCacheCount;
     NSRect *_rectCache;
+    BOOL _backgroundLayoutDisabled;
 }
 
 - (instancetype)init;
@@ -144,6 +145,9 @@ typedef enum {
 - (void)strikethroughGlyphRange:(NSRange)glyphRange strikethroughType:(NSInteger)strikethroughVal lineFragmentRect:(NSRect)lineRect lineFragmentGlyphRange:(NSRange)lineGlyphRange containerOrigin:(NSPoint)containerOrigin;
 
 - (CGFloat)defaultLineHeightForFont:(NSFont *)font;
+- (CGFloat)defaultBaselineOffsetForFont:(NSFont *)font;
+
+@property BOOL backgroundLayoutEnabled;
 
 - (NSDictionary *)temporaryAttributesAtCharacterIndex:(NSUInteger)charIndex effectiveRange:(NSRangePointer)effectiveCharRange;
 - (void)setTemporaryAttributes:(NSDictionary *)attrs forCharacterRange:(NSRange)charRange;

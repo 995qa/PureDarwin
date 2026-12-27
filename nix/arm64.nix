@@ -317,6 +317,14 @@ let
     inherit (pkgs) gtk-layer-shell xorgproto;
   };
   # x86_64 programs through FEXCore, the runtime the kernel starts under pdpolyglot=1
+  # x86_64 Linux ELFs on arm64 PureDarwin through FEXCore + elftrans syscall translation
+  elftransX86Arm64Build = mkArm64Build ./pkgs/apple/elftrans-x86.nix {
+    fexSrc = fexWow64Build.src;
+    pkgsMusl = pkgs.pkgsMusl;
+    binutils = pkgs.binutils;
+    pkgsGnu64 = pkgs.pkgsCross.gnu64;
+  };
+
   pdpolyglotArm64Build = mkArm64Build ./pkgs/apps/pdpolyglot.nix {
     fexSrc = fexWow64Build.src;
     x86LibSystem = libSystemBuild;
@@ -364,11 +372,12 @@ let
   xvfbLibXxf86vmArm64Build = pdArm64.xvfbLibXxf86vm;
   waylandArm64Build = pdArm64.wayland;
   gluArm64Build = pdArm64.gluBuild;
+  llvmDriversArm64Build = pdArm64.llvmDrivers;
   mesaArm64Build = mkArm64Build ./pkgs/mesa/mesa.nix {
     nativeMesonTools = nativeMesonToolsDir;
     libcxxDylib = libcxxDylibArm64Build;
     libcxxabiDylib = libcxxabiDylibArm64Build;
-    llvm = llvmCrossArm64Build;
+    llvm = llvmDriversArm64Build.dev;
     libxshmfence = libxshmfenceSharedArm64Build;
     libXxf86vm = xvfbLibXxf86vmArm64Build;
     wayland = waylandArm64Build;
@@ -447,7 +456,7 @@ let
 </plist>
 EOF
   '';
-  # the sun50i ramdisk's gl stack: mesa's dylibs, libdrm, libLLVM and pdgltri
+  # the sun50i ramdisk's gl stack: mesa's dylibs, libdrm, libLLVMDrivers and pdgltri
   sun50iGlRootArm64Bundle = pkgs.runCommand "puredarwin-sun50i-gl-root-arm64" {
     # mesa, libdrm, wayland, pdgltri and pdglspin are mit (pdglspin's pdfb.c also bsd 2-clause), llvm is apache 2.0 with the llvm exception
     meta.license = with pkgs.lib.licenses; [ mit bsd2 asl20 llvm-exception ];
@@ -455,7 +464,7 @@ EOF
     mkdir -p $out/usr/lib $out/usr/sbin $out/lib
     cp -P ${mesaPanfrostArm64Build}/usr/lib/*.dylib $out/usr/lib/
     cp -P ${libdrmDriArm64Build}/lib/*.dylib $out/usr/lib/
-    cp -P ${llvmCrossArm64Build}/usr/lib/libLLVM.dylib ${llvmCrossArm64Build}/usr/lib/libLLVM-21.dylib $out/usr/lib/
+    cp ${llvmDriversArm64Build}/usr/lib/libLLVMDrivers.dylib $out/usr/lib/
     cp -r --no-preserve=mode ${mesaPanfrostArm64Build}/usr/share $out/usr/
     cp ${pdgltriPanfrostArm64Build}/usr/sbin/pdgltri ${pdglspinPanfrostArm64Build}/usr/sbin/pdglspin $out/usr/sbin/
     # libEGL asks for /lib/libwayland-client.0.dylib
@@ -493,8 +502,7 @@ EOF
     corefoundation = coreFoundationArm64Build;
     foundation = foundationArm64Build;
     openglFramework = openglFrameworkArm64NoxBuild;
-    mesa = mesaMsmArm64Build;
-    glu = gluMsmArm64Build;
+    mesaHeaders = pkgs.callPackage ./pkgs/mesa/mesa-headers.nix { mesa = mesaMsmArm64Build; };
     iosurface = iosurfaceArm64Build;
     coregraphics = coregraphicsArm64Build;
     src = ../src/Frameworks/CoreVideo;
@@ -509,8 +517,7 @@ EOF
     openglFramework = openglFrameworkArm64NoxBuild;
     corevideo = corevideoMsmArm64Build;
     applicationservices = applicationservicesBuild;
-    mesa = mesaMsmArm64Build;
-    glu = gluMsmArm64Build;
+    mesaHeaders = pkgs.callPackage ./pkgs/mesa/mesa-headers.nix { mesa = mesaMsmArm64Build; };
     src = ../src/Frameworks/QuartzCore;
   };
   windowserverArm64Build = pdArm64.windowserver;
@@ -530,9 +537,8 @@ EOF
     windowserver = windowserverArm64Build;
     freetype2 = freetype2Arm64Build;
     fontconfig = fontconfigArm64Build;
-    mesa = mesaMsmArm64Build;
-    glu = gluMsmArm64Build;
     src = ../src/Frameworks/AppKit;
+    mesaHeaders = pkgs.callPackage ./pkgs/mesa/mesa-headers.nix { mesa = mesaMsmArm64Build; };
   };
   coredataArm64Build = pdArm64.coredata;
   cocoaMsmArm64Build = mkArm64Build ./pkgs/apple/cocoa.nix {
@@ -592,14 +598,15 @@ EOF
   } // argonAppDeps // args);
   utilityAppMsmArm64Builds = map utilityAppMsmArm64 utilityAppArm64Specs;
   # the same apps on the generic AppKit stack and virgl's mesa, for image-arm64-virt-full
-  utilityAppArm64Builds = map (args: mkArm64Build ./pkgs/apps/utility-app.nix ({
+  utilityAppArm64 = args: mkArm64Build ./pkgs/apps/utility-app.nix ({
     librsvg = pkgs.librsvg;
     iokit = iokitArm64Build;
   } // argonAppDeps // {
     appkit = pdArm64.appkit;
     quartzcore = pdArm64.quartzcore;
     mesa = mesaArm64NoxBuild;
-  } // args)) utilityAppArm64Specs;
+  } // args);
+  utilityAppArm64Builds = map utilityAppArm64 utilityAppArm64Specs;
   utilityAppArm64Specs = [
     { appName = "Text Editor"; appDir = "TextEditor"; iconSvg = "texteditor.svg"; description = "PureDarwin Text Editor: plain text documents"; }
     { appName = "Image Viewer"; appDir = "ImageViewer"; iconSvg = "imageviewer.svg"; description = "PureDarwin Image Viewer: pictures and their folder"; }
@@ -615,6 +622,7 @@ EOF
   loginwindowMsmArm64Build = mkArm64Build ./pkgs/apps/loginwindow.nix ({
     iokit = iokitArm64Build;
     systemConfiguration = systemConfigurationArm64Build;
+    accountTools = pdArm64.accountTools;
     python3 = pkgs.python3;
     src = ../src/Userspace/Argon/loginwindow;
   } // argonAppDeps);
@@ -637,6 +645,7 @@ EOF
     metalPdNox metalObjcPdNox mpsNox glfw spirvCross wine
     framework-compat swiftRuntime swiftSupplemental swiftFoundation swiftFoundationOverlay
     coreaudiod crashreporterd
+    xwayland libxcvt libxshmfence xkbcomp xlibLocale
   ] ++ argonDesktopRootExtrasArm64;
   argonDesktopRootExtrasArm64 = with pdArm64; [
     # hdiutil, diskimagesd, DiskImageMounter and the rest of disk image, package and archive handling
@@ -727,7 +736,12 @@ EOF
     ncurses = ncursesArm64Build;
   };
   # what the stick needs on top of pdroot to run neuswc: copied in with adb, not an image
-  argonMsmArm64Bundle = pkgs.runCommand "puredarwin-argon-msm-arm64" { } ''
+  argonMsmArm64Bundle = pkgs.runCommand "puredarwin-argon-msm-arm64" {
+    # each part under its own licence
+    passthru.licenceComponents = [ neuswcMsmArm64Build waylandArm64Build fontconfigArm64Build freetype2Arm64Build mesaMsmArm64Build
+      xkeyboardConfigArm64Build xvfbFontsArm64Build localeDataBuild footArm64Build fcftArm64Build pdEpollShimArm64Build
+      libutf8procArm64Build pkgs.ncurses ];
+  } ''
     mkdir -p $out/bin $out/usr/bin $out/usr/lib/pd-msm-mesa $out/etc
     cp ${neuswcMsmArm64Build}/bin/neuswc $out/bin/
     cp ${neuswcMsmArm64Build}/bin/swcsnap $out/usr/bin/
@@ -769,7 +783,11 @@ EOF
     corefoundation = coreFoundationArm64Build;
   };
   # the a690's gles stack for the x13s ramdisk: freedreno, pdgltri, msmsync + dylibs
-  a690GlArm64Bundle = pkgs.runCommand "puredarwin-a690-gl-arm64" { } ''
+  a690GlArm64Bundle = pkgs.runCommand "puredarwin-a690-gl-arm64" {
+    # each part under its own licence
+    passthru.licenceComponents = [ pdgltriMsmArm64Build msmsyncArm64Build pdirisArm64Build mesaMsmArm64Build libdrmDriArm64Build
+      llvmDriversArm64Build waylandArm64Build xvfbZlibArm64Build expatArm64Build ];
+  } ''
     otool=${nativeMesonToolsDir}/bin/otool
     int=${nativeMesonToolsDir}/bin/install_name_tool
     # an absolute install name is where the file goes. @rpath ones (libdrm, wayland) live at /lib on
@@ -800,7 +818,7 @@ EOF
     mkdir -p $out/usr/lib && cp ${msmsyncArm64Build}/usr/lib/pdcrash.dylib $out/usr/lib/
     # the vulkan drivers (turnip, lavapipe) are a690VkArm64Bundle's, kept off the ramdisk
     place $(ls ${mesaMsmArm64Build}/usr/lib/*.dylib | grep -v '/libvulkan_')
-    place $(find -L ${libdrmDriArm64Build} ${llvmCrossArm64Build} ${waylandArm64Build} \
+    place $(find -L ${libdrmDriArm64Build} ${llvmDriversArm64Build} ${waylandArm64Build} \
       ${xvfbZlibArm64Build} ${expatArm64Build} \
       \( -name 'libdrm*.dylib' -o -name 'libLLVM*.dylib' -o -name 'libwayland-client*.dylib' \
          -o -name 'libz*.dylib' -o -name 'libexpat*.dylib' \) -print)
@@ -860,7 +878,10 @@ EOF
     inherit (pkgs) cmake ninja pkg-config python3;
   };
   # the cts and the V5 runner for the x13s disk image: /usr/local/deqp-vk, 455 MB
-  a690CtsArm64Bundle = pkgs.runCommand "puredarwin-a690-cts-arm64" { } ''
+  a690CtsArm64Bundle = pkgs.runCommand "puredarwin-a690-cts-arm64" {
+    # each part under its own licence
+    passthru.licenceComponents = [ vulkanCtsArm64Build ];
+  } ''
     mkdir -p $out/usr/local
     cp -a ${vulkanCtsArm64Build}/usr/local/deqp-vk $out/usr/local/
     chmod -R u+w $out
@@ -872,7 +893,11 @@ EOF
     vulkanLoader = vulkanLoaderArm64Build;
     inherit (pkgs) glslang;
   };
-  a690VkArm64Bundle = pkgs.runCommand "puredarwin-a690-vk-arm64" { } ''
+  a690VkArm64Bundle = pkgs.runCommand "puredarwin-a690-vk-arm64" {
+    # each part under its own licence
+    passthru.licenceComponents = [ mesaMsmArm64Build vulkanLoaderArm64Build vulkanToolsNoxArm64Build pdvktriMsmArm64Build
+      vulkanToolsWaylandArm64Build ];
+  } ''
     otool=${nativeMesonToolsDir}/bin/otool
     mkdir -p $out/usr/lib $out/usr/bin $out/usr/share/vulkan/icd.d $out/usr/lib/vulkan/icd.d
     cp ${mesaMsmArm64Build}/usr/lib/libvulkan_freedreno.dylib ${mesaMsmArm64Build}/usr/lib/libvulkan_lvp.dylib $out/usr/lib/
@@ -902,6 +927,7 @@ EOF
     du -sh $out
   '';
   neuswcMsmArm64Build = mkArm64Build ./pkgs/wayland/neuswc.nix {
+    inherit (pdArm64) xwayland libxcb libXau libXdmcp;
     pdwmSource = ../src/Userspace/Argon/pdwm/pdwm.c;
     corefoundation = coreFoundationArm64Build;
     fontconfig = fontconfigArm64Build;
@@ -926,12 +952,12 @@ EOF
     libdrmAmdgpu = libdrmNouveauArm64Build;
   };
   pdgltriNouveauArm64Build = mkArm64Build ./pkgs/gpu/pdgltri.nix { mesa = mesaNouveauArm64Build; };
-  # the tx1 sd root's gl stack: mesa's dylibs, libdrm, libLLVM for llvmpipe and pdgltri
+  # the tx1 sd root's gl stack: mesa's dylibs, libdrm, libLLVMDrivers for llvmpipe and pdgltri
   tx1GlRootArm64Bundle = pkgs.runCommand "puredarwin-tx1-gl-root-arm64" { } ''
     mkdir -p $out/usr/lib $out/usr/sbin
     cp -P ${mesaNouveauArm64Build}/usr/lib/*.dylib $out/usr/lib/
     cp -P ${libdrmNouveauArm64Build}/lib/*.dylib $out/usr/lib/
-    cp -P ${llvmCrossArm64Build}/usr/lib/libLLVM.dylib ${llvmCrossArm64Build}/usr/lib/libLLVM-21.dylib $out/usr/lib/
+    cp ${llvmDriversArm64Build}/usr/lib/libLLVMDrivers.dylib $out/usr/lib/
     cp -r --no-preserve=mode ${mesaNouveauArm64Build}/usr/share $out/usr/
     cp ${pdgltriNouveauArm64Build}/usr/sbin/pdgltri $out/usr/sbin/
     # libEGL asks for /lib/libwayland-client.0.dylib
@@ -1173,6 +1199,7 @@ EOF
   pythonArm64Build = pdArm64.python;
   libcrocoArm64Build = mkSharedArm64XorgLib {
     pname = "puredarwin-libcroco";
+    license = pkgs.lib.licenses.lgpl2Plus;
     version = "0.6.13";
     src = pkgs.fetchurl {
       url = "https://download.gnome.org/sources/libcroco/0.6/libcroco-0.6.13.tar.xz";
@@ -1361,11 +1388,9 @@ EOF
       enableUserspace = false;
       installUserland = false;
       installKernel = false;
-      # No prebuiltLibSystem here: src/CMakeLists.txt treats a prebuilt
-      # libSystem and add_subdirectory(Libraries) as mutually exclusive
-      # branches, so passing one would leave the DiskArbitration target
-      # undefined. SystemConfiguration is built the same way for the same
-      # reason.
+      # the arm64 libSystem's link stub, src/Libraries configures only its headers
+      prebuiltLibSystem = libSystemArm64Build;
+      libSystemHeadersOnly = true;
       puredarwinArch = "arm64";
       inherit arm64CrossToolchain;
       extraCmakeFlags = [
@@ -1404,6 +1429,7 @@ EOF
   securityArm64Build = mkArm64Build ./pkgs/apple/security.nix {
     pname = "puredarwin-security-arm64";
     puredarwinArch = "arm64";
+    libSystem = libSystemArm64Build;
     inherit mkPureDarwinBuild arm64CrossToolchain;
     corefoundation = coreFoundationArm64Build;
     libobjc = libobjcArm64Build;
@@ -1420,6 +1446,7 @@ EOF
     else symptomReporterBuild.override {
       puredarwinArch = "arm64";
       inherit arm64CrossToolchain;
+      prebuiltLibSystem = libSystemArm64Build;
     };
   systemConfigurationArm64Build =
   let base = mkSystemConfigurationBuild {
@@ -1428,6 +1455,7 @@ EOF
     security = securityArm64Build;
     iokit = iokitArm64Build;
     symptomReporter = symptomReporterArm64Build;
+    libSystem = libSystemArm64Build;
   };
   in if base == null then null else base.override {
     puredarwinArch = "arm64";
@@ -1649,8 +1677,7 @@ EOF
     libobjc = libobjcArmv6Build;
     compilerRt = compilerRtArmv6Build;
   };
-  # No prebuiltLibSystem here: that takes the prebuilt_libsystem.cmake branch in
-  # src/CMakeLists.txt, which skips Libraries/ entirely and with it IOKitCF.
+  # keeps the base's prebuilt root, an archive links nothing against it
   iokitCFStaticArmv6Build = iokitCFStaticBuild.override {
     puredarwinArch = "armv6";
     compilerRt = compilerRtArmv6Build;
@@ -1883,7 +1910,8 @@ EOF
       openglFramework = openglFrameworkArm64NoxBuild;
       opensslThreadsBuild = opensslThreadsArm64Build;
       pangoNoxBuild = pangoArm64NoxBuild;
-      utilityApp = throw "nix/pd: no arm64 build of utilityApp";
+      # the built-in utility apps, the same builds image-arm64-virt-full ships
+      utilityApp = utilityAppArm64;
       xkbcommonNoxBuild = xkbcommonArm64NoxBuild;
     };
     # what arm64 builds differently from the shared definitions
@@ -2124,8 +2152,12 @@ EOF
     fastfetchNoGLArm64Build
   ];
   imageExtraPackagesArm64Nox = [
+    pdArm64.elftrans
+    elftransX86Arm64Build
     zshArm64Build libiconvArm64Build toyboxArm64Build asmjitTestArm64Build
-  ] ++ lib.attrValues imageExtraPackageSetArm64Nox ++ argonDesktopArm64Packages;
+  ] ++ lib.attrValues imageExtraPackageSetArm64Nox ++ argonDesktopArm64Packages
+    # the utility apps the dock and Finder open, as image-wayland has them
+    ++ utilityAppArm64Builds;
   # the generic image's extra set for the x13s, all but sway (with wlroots) and the virtio gpu stack: virgl's
   # mesa, its gbm, demos and libdrm (the a690 bundle has msm's), pd-virgl-shim, and fastfetch's gl build
   # with sqlite as a dylib too, the set's sqlite is static and its sqlite3 tool alone
@@ -2138,13 +2170,13 @@ EOF
   ])) (lib.attrValues imageExtraPackageSetArm64Nox);
   imageExtraPackagesArm64Tools = [ pdArm64.libsqlite3Dylib pdArm64."mslc-pd" pdArm64.top pdArm64.libutilDylib ];
   # image-arm64-virt-full: image-arm64-virt-wayland's set (the virgl desktop, toolchain, networking, gtk) plus
-  # what the x13s image adds that is not x13s hardware: the configd set, sudo, the utility apps, appinstall
+  # what the x13s image adds that is not x13s hardware: the configd set, sudo, appinstall
   # and the root extras, and the command line tools the x86 image has. No dtrace, the virt kc has no
   # config_dtrace; no Web, webkitgtk has no arm64 build yet
   imageExtraPackagesArm64VirtFull = imageExtraPackagesArm64Nox
     ++ [ securityArm64Build symptomReporterArm64Build systemConfigurationArm64Build sudoArm64Build ]
-    ++ imageExtraPackagesArm64Tools ++ utilityAppArm64Builds ++ argonDesktopRootExtrasArm64
-    ++ (with pdArm64; [ less vim unzip bzip2 ]);
+    ++ imageExtraPackagesArm64Tools ++ argonDesktopRootExtrasArm64
+    ++ (with pdArm64; [ less vim unzip zip bzip2 ]);
   # the Argon session as image-wayland has it: neuswc with pdwm, the AppKit apps and org.puredarwin.argon
   argonDesktopArm64Packages = with pdArm64; [
     localeData foundation freetype2 fontconfig libpng libjpeg zlib
@@ -2453,6 +2485,7 @@ EOF
     libsoup = libsoupArm64Build;
     vte = vteArm64Build;
     llvm = llvmCrossArm64Build;
+    llvm-drivers = llvmDriversArm64Build;
     libXxf86vm = xvfbLibXxf86vmArm64Build;
     wayland = waylandArm64Build;
     libgbm = libgbmArm64Build;
@@ -2721,10 +2754,12 @@ in
     vteArm64Build
     libwnckArm64Build
     llvmCrossArm64Build
+    llvmDriversArm64Build
     airjitdArm64Build
     compilerRtArm64Build
     wineArm64Build
     asmjitTestArm64Build
+    elftransX86Arm64Build
     pdpolyglotArm64Build
     gtkLayerShellArm64Build
     libgbmArm64Build

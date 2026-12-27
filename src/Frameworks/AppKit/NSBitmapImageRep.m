@@ -15,6 +15,23 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <AppKit/NSPasteboard.h>
 
 NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
+NSString *const NSImageFrameCount = @"NSImageFrameCount";
+NSString *const NSImageCurrentFrame = @"NSImageCurrentFrame";
+NSString *const NSImageCurrentFrameDuration = @"NSImageCurrentFrameDuration";
+NSString *const NSImageLoopCount = @"NSImageLoopCount";
+
+static BOOL isAnimatedGIF(CGImageSourceRef source) {
+   CFStringRef type=CGImageSourceGetType(source);
+
+   return CGImageSourceGetCount(source)>1 && type!=NULL && CFEqual(type,CFSTR("com.compuserve.gif"));
+}
+
+// the keys are ImageIO's, which is above this framework
+static id gifValue(CFDictionaryRef properties,NSString *key) {
+   NSDictionary *gif=[(NSDictionary *)properties objectForKey:@"{GIF}"];
+
+   return [[[gif objectForKey:key] retain] autorelease];
+}
 
 @implementation NSBitmapImageRep
 
@@ -54,7 +71,7 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
    return nil;
 }
 
-+(void)getTIFFCompressionTypes:(const NSTIFFCompression **)types count:(int *)count {
++(void)getTIFFCompressionTypes:(const NSTIFFCompression **)types count:(NSInteger *)count {
    NSUnimplementedMethod();
 }
 
@@ -67,7 +84,7 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
    return [self TIFFRepresentationOfImageRepsInArray:array usingCompression:NSTIFFCompressionNone factor:0.0];
 }
 
-+(NSData *)TIFFRepresentationOfImageRepsInArray:(NSArray *)array usingCompression:(NSTIFFCompression)compression factor:(CGFloat)factor {
++(NSData *)TIFFRepresentationOfImageRepsInArray:(NSArray *)array usingCompression:(NSTIFFCompression)compression factor:(float)factor {
    NSMutableData        *result=[NSMutableData data];
    CGImageDestinationRef dest=CGImageDestinationCreateWithData((CFMutableDataRef)result,(CFStringRef)@"public.tiff",[array count],NULL);
 
@@ -110,6 +127,14 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 
    if(imageSource==nil)
     return nil;
+
+   // an animated GIF is one representation with frames
+   if(isAnimatedGIF(imageSource)){
+    NSBitmapImageRep *animated=[[[self alloc] initWithData:data] autorelease];
+
+    CGImageSourceRelease(imageSource);
+    return animated!=nil?[NSArray arrayWithObject:animated]:result;
+   }
 
    size_t i,count=CGImageSourceGetCount(imageSource);
 
@@ -159,8 +184,8 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
    return [[[self alloc] initWithData:data] autorelease];
 }
 
--initWithBitmapDataPlanes:(unsigned char **)planes pixelsWide:(int)width pixelsHigh:(int)height bitsPerSample:(int)bitsPerSample samplesPerPixel:(int)samplesPerPixel hasAlpha:(BOOL)hasAlpha isPlanar:(BOOL)isPlanar colorSpaceName:(NSString *)colorSpaceName bitmapFormat:(NSBitmapFormat)bitmapFormat bytesPerRow:(int)bytesPerRow bitsPerPixel:(int)bitsPerPixel {
-   int i,numberOfPlanes=isPlanar?samplesPerPixel:1;
+-initWithBitmapDataPlanes:(unsigned char **)planes pixelsWide:(NSInteger)width pixelsHigh:(NSInteger)height bitsPerSample:(NSInteger)bitsPerSample samplesPerPixel:(NSInteger)samplesPerPixel hasAlpha:(BOOL)hasAlpha isPlanar:(BOOL)isPlanar colorSpaceName:(NSString *)colorSpaceName bitmapFormat:(NSBitmapFormat)bitmapFormat bytesPerRow:(NSInteger)bytesPerRow bitsPerPixel:(NSInteger)bitsPerPixel {
+   NSInteger i,numberOfPlanes=isPlanar?samplesPerPixel:1;
 
    _size=NSMakeSize(width,height);
    _colorSpaceName=[colorSpaceName copy];
@@ -208,7 +233,7 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
    return self;
 }
 
--initWithBitmapDataPlanes:(unsigned char **)planes pixelsWide:(int)width pixelsHigh:(int)height bitsPerSample:(int)bitsPerSample samplesPerPixel:(int)samplesPerPixel hasAlpha:(BOOL)hasAlpha isPlanar:(BOOL)isPlanar colorSpaceName:(NSString *)colorSpaceName bytesPerRow:(int)bytesPerRow bitsPerPixel:(int)bitsPerPixel {
+-initWithBitmapDataPlanes:(unsigned char **)planes pixelsWide:(NSInteger)width pixelsHigh:(NSInteger)height bitsPerSample:(NSInteger)bitsPerSample samplesPerPixel:(NSInteger)samplesPerPixel hasAlpha:(BOOL)hasAlpha isPlanar:(BOOL)isPlanar colorSpaceName:(NSString *)colorSpaceName bytesPerRow:(NSInteger)bytesPerRow bitsPerPixel:(NSInteger)bitsPerPixel {
    return [self initWithBitmapDataPlanes:planes pixelsWide:width pixelsHigh:height bitsPerSample:bitsPerSample samplesPerPixel:samplesPerPixel hasAlpha:hasAlpha isPlanar:isPlanar colorSpaceName:colorSpaceName bitmapFormat:0 bytesPerRow:bytesPerRow bitsPerPixel:bitsPerPixel];
 }
 
@@ -256,15 +281,24 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
     yres=[[(id)CFDictionaryGetValue(properties,kCGImagePropertyDPIHeight) copy] autorelease];
     CFRelease(properties);
    }
-   CGImageSourceRelease(imageSource);
 
-   if(cgImage==nil){
-    [self release];
+   if((self=[self initWithCGImage:cgImage])==nil){
+    CGImageRelease(cgImage);
+    CGImageSourceRelease(imageSource);
     return nil;
    }
+   if(isAnimatedGIF(imageSource)){
+    CFDictionaryRef first=CGImageSourceCopyPropertiesAtIndex(imageSource,0,nil);
+    NSNumber       *loops=gifValue(first,@"LoopCount");
 
-   if((self=[self initWithCGImage:cgImage])==nil)
-    return nil;
+    _frames=CFRetain(imageSource);
+    [self setProperty:NSImageFrameCount withValue:[NSNumber numberWithUnsignedLong:CGImageSourceGetCount(imageSource)]];
+    [self setProperty:NSImageLoopCount withValue:loops!=nil?loops:[NSNumber numberWithInt:0]];
+    [self _showFrame:0];
+    if(first!=NULL)
+     CFRelease(first);
+   }
+   CGImageSourceRelease(imageSource);
 
    CGImageRelease(cgImage);
 
@@ -300,7 +334,7 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 // FIXME: inefficient but there is no API to get mutable bytes out of an image or image source
      CFDataRef            bitmapData=CGDataProviderCopyData(provider);
      const unsigned char *bytes=CFDataGetBytePtr(bitmapData);
-     int                  i,length=_bytesPerRow*_pixelsHigh;
+     NSInteger                  i,length=_bytesPerRow*_pixelsHigh;
 
      // default order is component order, the same bytes as 32Big
      if(bitmapInfo==(kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big) || bitmapInfo==kCGImageAlphaPremultipliedLast){
@@ -390,10 +424,10 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 }
 
 
--(void)dealloc {
+-(void)_dropBitmap {
    if(_freeWhenDone){
     if(_bitmapPlanes!=NULL){
-     int i,numberOfPlanes=[self numberOfPlanes];
+     NSInteger i,numberOfPlanes=[self numberOfPlanes];
 
      for(i=0;i<numberOfPlanes;i++)
       if(_bitmapPlanes[i]!=NULL)
@@ -404,26 +438,56 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
     if(_bitmapPlanes!=NULL){
     NSZoneFree(NULL,_bitmapPlanes);
     }
+   _bitmapPlanes=NULL;
+   _freeWhenDone=NO;
+}
+
+-(void)dealloc {
+   [self _dropBitmap];
    CGImageRelease(_cgImage);
+   [_properties release];
+   if(_frames!=NULL)
+    CFRelease(_frames);
    [super dealloc];
 }
 
+// every frame of a GIF has the size of the whole image
+-(void)_showFrame:(NSUInteger)index {
+   CGImageSourceRef source=(CGImageSourceRef)_frames;
+   CGImageRef       image=index<CGImageSourceGetCount(source)?CGImageSourceCreateImageAtIndex(source,index,nil):NULL;
 
--(int)incrementalLoadFromData:(NSData *)data complete:(BOOL)complete {
+   if(image==NULL)
+    return;
+
+   CFDictionaryRef properties=CGImageSourceCopyPropertiesAtIndex(source,index,nil);
+   NSNumber       *delay=gifValue(properties,@"DelayTime");
+
+   [self _dropBitmap];
+   CGImageRelease(_cgImage);
+   _cgImage=image;
+   _bytesPerRow=CGImageGetBytesPerRow(image);
+   [_properties setObject:[NSNumber numberWithUnsignedLong:index] forKey:NSImageCurrentFrame];
+   [_properties setObject:delay!=nil?delay:[NSNumber numberWithFloat:0.1f] forKey:NSImageCurrentFrameDuration];
+   if(properties!=NULL)
+    CFRelease(properties);
+}
+
+
+-(NSInteger)incrementalLoadFromData:(NSData *)data complete:(BOOL)complete {
    NSUnimplementedMethod();
    return 0;
 }
 
 
--(int)bitsPerPixel {
+-(NSInteger)bitsPerPixel {
    return _bitsPerPixel;
 }
 
--(int)samplesPerPixel {
+-(NSInteger)samplesPerPixel {
    return _samplesPerPixel;
 }
 
--(int)bytesPerRow {
+-(NSInteger)bytesPerRow {
    return _bytesPerRow;
 }
 
@@ -431,11 +495,11 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
    return _isPlanar;
 }
 
--(int)numberOfPlanes {
+-(NSInteger)numberOfPlanes {
    return _isPlanar?_samplesPerPixel:1;
 }
 
--(int)bytesPerPlane {
+-(NSInteger)bytesPerPlane {
    return _bytesPerPlane;
 }
 
@@ -452,7 +516,7 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 -(void)getBitmapDataPlanes:(unsigned char **)planes {
    [self createBitmapIfNeeded];
 
-   int i,numberOfPlanes=[self numberOfPlanes];
+   NSInteger i,numberOfPlanes=[self numberOfPlanes];
 
    for(i=0;i<numberOfPlanes;i++)
     planes[i]=_bitmapPlanes[i];
@@ -461,37 +525,102 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
     planes[i]=NULL;
 }
 
+// where sample s of the pixel starts, as a plane and a bit offset
+-(unsigned char *)_pdPlaneForSample:(NSInteger)s atX:(NSInteger)x y:(NSInteger)y bit:(NSInteger *)bit {
+   if(x<0 || x>=[self pixelsWide] || y<0 || y>=[self pixelsHigh])
+    [NSException raise:NSRangeException format:@"pixel (%ld, %ld) is outside a bitmap of %ld by %ld",(long)x,(long)y,(long)[self pixelsWide],(long)[self pixelsHigh]];
+   [self createBitmapIfNeeded];
+   // the unused part of an RGBX pixel comes first when the format puts alpha first
+   NSInteger padding=(!_isPlanar && !_hasAlpha && (_bitmapFormat&NSAlphaFirstBitmapFormat)) ? _bitsPerPixel-_samplesPerPixel*_bitsPerSample : 0;
+   *bit=_isPlanar ? x*_bitsPerPixel : x*_bitsPerPixel+padding+s*_bitsPerSample;
+   unsigned char *plane=_bitmapPlanes[_isPlanar ? s : 0];
+   return plane==NULL ? NULL : plane+_bytesPerRow*y;
+}
+
+// samples narrower than a byte are packed from the high bit down, wider ones are in the machine's byte order
 -(void)getPixel:(NSUInteger[])pixel atX:(NSInteger)x y:(NSInteger)y
 {
-   NSUnimplementedMethod();
+   for(NSInteger s=0;s<_samplesPerPixel;s++){
+    NSInteger bit;
+    unsigned char *row=[self _pdPlaneForSample:s atX:x y:y bit:&bit];
+
+    pixel[s]=0;
+    if(row==NULL)
+     continue;
+    if(_bitsPerSample>=8)
+     memcpy(&pixel[s],row+bit/8,MIN(_bitsPerSample/8,(NSInteger)sizeof(NSUInteger)));
+    else
+     pixel[s]=(row[bit/8]>>(8-_bitsPerSample-bit%8))&((1<<_bitsPerSample)-1);
+   }
 }
 
 -(void)setPixel:(NSUInteger[])pixel atX:(NSInteger)x y:(NSInteger)y
 {
-   NSAssert(x>=0 && x<[self pixelsWide],@"x out of bounds");
-   NSAssert(y>=0 && y<[self pixelsHigh],@"y out of bounds");
+   for(NSInteger s=0;s<_samplesPerPixel;s++){
+    NSInteger bit;
+    unsigned char *row=[self _pdPlaneForSample:s atX:x y:y bit:&bit];
 
-   [self createBitmapIfNeeded];
+    if(row==NULL)
+     continue;
+    if(_bitsPerSample>=8)
+     memcpy(row+bit/8,&pixel[s],MIN(_bitsPerSample/8,(NSInteger)sizeof(NSUInteger)));
+    else {
+     NSInteger shift=8-_bitsPerSample-bit%8;
+     unsigned char mask=((1<<_bitsPerSample)-1)<<shift;
 
-    if(_isPlanar) {
-        NSUnimplementedMethod();
-    } else {
-        if(_bitsPerPixel/_samplesPerPixel!=8) {
-            NSUnimplementedMethod();
-        }
-        unsigned char *bits=_bitmapPlanes[0]+_bytesPerRow*y+(x*_bitsPerPixel)/8;
-
-        int i;
-
-        for( i = 0; i < _samplesPerPixel; i++) {
-            bits[i]=pixel[i];
-        }
+     row[bit/8]=(row[bit/8]&~mask)|((pixel[s]<<shift)&mask);
     }
+   }
 }
 
 -(NSColor *)colorAtX:(NSInteger)x y:(NSInteger)y {
-   NSUnimplementedMethod();
-   return nil;
+   if(x<0 || x>=[self pixelsWide] || y<0 || y>=[self pixelsHigh])
+    return nil;
+
+   NSUInteger pixel[_samplesPerPixel];
+   CGFloat    c[MAX(_samplesPerPixel,5)];
+   NSInteger  i,n=_samplesPerPixel-(_hasAlpha ? 1 : 0);
+   CGFloat    alpha=1;
+
+   [self getPixel:pixel atX:x y:y];
+   for(i=0;i<_samplesPerPixel;i++){
+    if((_bitmapFormat&NSFloatingPointSamplesBitmapFormat) && _bitsPerSample==32){
+     float f;
+     memcpy(&f,&pixel[i],sizeof(f));
+     c[i]=f;
+    }
+    else
+     c[i]=(CGFloat)pixel[i]/(CGFloat)(_bitsPerSample>=64 ? NSUIntegerMax : (1UL<<_bitsPerSample)-1);
+   }
+   if(_hasAlpha){
+    if(_bitmapFormat&NSAlphaFirstBitmapFormat){
+     alpha=c[0];
+     for(i=0;i<n;i++)
+      c[i]=c[i+1];
+    }
+    else
+     alpha=c[n];
+    if(!(_bitmapFormat&NSAlphaNonpremultipliedBitmapFormat))
+     for(i=0;i<n;i++)
+      c[i]=alpha>0 ? MIN(1.0,c[i]/alpha) : 0;
+   }
+
+   NSString *space=[self colorSpaceName];
+   if(n==1){
+    // a black scale stores ink, zero is white
+    if([space isEqual:NSCalibratedBlackColorSpace] || [space isEqual:NSDeviceBlackColorSpace])
+     c[0]=1-c[0];
+    if([space isEqual:NSDeviceWhiteColorSpace] || [space isEqual:NSDeviceBlackColorSpace])
+     return [NSColor colorWithDeviceWhite:c[0] alpha:alpha];
+    return [NSColor colorWithCalibratedWhite:c[0] alpha:alpha];
+   }
+   if(n==4)
+    return [NSColor colorWithDeviceCyan:c[0] magenta:c[1] yellow:c[2] black:c[3] alpha:alpha];
+   if(n!=3)
+    return nil;
+   if([space isEqual:NSDeviceRGBColorSpace])
+    return [NSColor colorWithDeviceRed:c[0] green:c[1] blue:c[2] alpha:alpha];
+   return [NSColor colorWithCalibratedRed:c[0] green:c[1] blue:c[2] alpha:alpha];
 }
 
 -(void)setColor:(NSColor *)color atX:(NSInteger)x y:(NSInteger)y
@@ -501,7 +630,9 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 
    NSInteger i,numberOfComponents=[color numberOfComponents];
    CGFloat   components[numberOfComponents];
-   unsigned  pixels[numberOfComponents];
+   NSUInteger pixels[MAX(numberOfComponents,_samplesPerPixel)];
+
+   memset(pixels,0,sizeof(pixels));
 
     // Extract the RGBA components
    [color getComponents:components];
@@ -533,17 +664,14 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 
     if(_bitmapFormat&NSFloatingPointSamplesBitmapFormat){
         for(i=0;i<numberOfComponents;i++) {
-            ((float *)pixels)[i]=MAX(0.0f,MIN(1.0f,components[i])); // clamp just in case
+            float f=MAX(0.0f,MIN(1.0f,components[i])); // clamp just in case
+            memcpy(&pixels[i],&f,sizeof(f));
         }
     } else {
-        int maxValue=(1<<[self bitsPerSample])-1;
+        NSInteger maxValue=(1L<<[self bitsPerSample])-1;
 
         for(i=0;i<numberOfComponents;i++){
-#ifdef __LITTLE_ENDIAN__
-            pixels[i]=MAX(0,MIN(maxValue,(int)(components[(numberOfComponents - 1) - i]*maxValue))); // clamp just in case
-#else
-            pixels[i]=MAX(0,MIN(maxValue,(int)(components[i]*maxValue))); // clamp just in case
-#endif
+            pixels[i]=MAX(0,MIN(maxValue,(NSInteger)(components[i]*maxValue+0.5))); // clamp just in case
         }
    }
 
@@ -555,18 +683,27 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 }
 
 -(void)setProperty:(NSString *)property withValue:value {
-   [_properties setObject:value forKey:property];
+   if(_frames!=NULL && [property isEqualToString:NSImageCurrentFrame]){
+    [self _showFrame:[value unsignedIntegerValue]];
+    return;
+   }
+   if(_properties==nil)
+    _properties=[[NSMutableDictionary alloc] init];
+   if(value!=nil)
+    [_properties setObject:value forKey:property];
+   else
+    [_properties removeObjectForKey:property];
 }
 
 -(void)colorizeByMappingGray:(CGFloat)gray toColor:(NSColor *)color blackMapping:(NSColor *)blackMapping whiteMapping:(NSColor *)whiteMapping {
    NSUnimplementedMethod();
 }
 
--(void)getCompression:(NSTIFFCompression *)compression factor:(CGFloat *)factor {
+-(void)getCompression:(NSTIFFCompression *)compression factor:(float *)factor {
    NSUnimplementedMethod();
 }
 
--(void)setCompression:(NSTIFFCompression)compression factor:(CGFloat)factor {
+-(void)setCompression:(NSTIFFCompression)compression factor:(float)factor {
    NSUnimplementedMethod();
 }
 
@@ -638,7 +775,7 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
    return [self TIFFRepresentationUsingCompression:NSTIFFCompressionNone factor:0.0];
 }
 
--(NSData *)TIFFRepresentationUsingCompression:(NSTIFFCompression)compression factor:(CGFloat)factor {
+-(NSData *)TIFFRepresentationUsingCompression:(NSTIFFCompression)compression factor:(float)factor {
    return [[self class] TIFFRepresentationOfImageRepsInArray:[NSArray arrayWithObject:self]
                                             usingCompression:compression
                                                       factor:factor];
@@ -653,7 +790,7 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
 
   CGDataProviderRef provider=CGDataProviderCreateWithData(NULL,_bitmapPlanes[0],_bytesPerRow*_pixelsHigh,NULL);
 
-  CGImageRef image=CGImageCreate(_pixelsWide,_pixelsHigh,_bitsPerPixel/_samplesPerPixel,_bitsPerPixel,_bytesPerRow,[self CGColorSpace],
+  CGImageRef image=CGImageCreate(_pixelsWide,_pixelsHigh,_bitsPerSample,_bitsPerPixel,_bytesPerRow,[self CGColorSpace],
      [self CGBitmapInfo],provider,NULL,NO,kCGRenderingIntentDefault);
 
    CGDataProviderRelease(provider);

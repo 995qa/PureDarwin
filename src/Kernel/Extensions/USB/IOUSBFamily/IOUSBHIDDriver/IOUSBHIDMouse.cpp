@@ -1,3 +1,4 @@
+// Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: APSL-2.0
 #include "IOUSBHIDMouse.h"
 #include "PDHIDEventQueue.h"
 
@@ -64,7 +65,6 @@ bool IOUSBHIDMouse::start(IOService *provider)
     }
 
     IOLog("IOUSBHIDMouse: using existing HID protocol\n");
-    PDHIDPublishMouseDevice();
 
     fRunning = true;
     fPolling = true;
@@ -78,12 +78,14 @@ bool IOUSBHIDMouse::start(IOService *provider)
         return false;
     }
     thread_deallocate(thread);
+    PDHIDPublishMouseDevice();
     IOLog("IOUSBHIDMouse: started usbmouse%u\n", fMouseIndex);
     return true;
 }
 
 void IOUSBHIDMouse::stop(IOService *provider)
 {
+    PDHIDUnpublishMouseDevice();
     fRunning = false;
     // a read waits for the next report: abort it until the poll thread has left its loop, then once
     // more for one queued between its check of fRunning and its Read. Reads have no timeout, so give

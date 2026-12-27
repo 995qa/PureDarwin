@@ -29,6 +29,8 @@ stdenv.mkDerivation {
     mkdir -p objs png
     # the desktop picture settings and drawing the Dock uses, so all three agree
     cp ${../../../src/Userspace/Argon/Dock/PDDesktopPicture.h} PDDesktopPicture.h
+    # what the compositor is told, the menu bar sends the same at login
+    cp ${../../../src/Userspace/Argon/MenuBar/PDAccessibilityState.h} PDAccessibilityState.h
     # the Wi-Fi backend and screens the menu bar, Settings and the installer share
     cp ${wifiSrc}/pdwifi.c ${wifiSrc}/pdwifi.h ${wifiSrc}/PDWiFiUI.m ${wifiSrc}/PDWiFiUI.h .
     source ${../../lib/pcc.sh}
@@ -48,6 +50,8 @@ stdenv.mkDerivation {
     done
     pcc_wait
 
+    # Bind NSObject to its defining library even when the build's
+    # CoreFoundation re-exports it and the installed one does not.
     $cc -isysroot "$SDK" -mmacosx-version-min=26.5 \
       -fuse-ld=${nativeLd}/bin/ld -nostdlib \
       -L${libSystem}/usr/lib -L${libobjc}/usr/lib -L${corefoundation}/usr/lib \
@@ -61,7 +65,7 @@ stdenv.mkDerivation {
       -Wl,-dylib_file,/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices:${coreservices}/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices \
       objs/*.o \
       -framework Carbon -lAppKit -lQuartzCore -lCoreText -lCoreGraphics -lOnyx2D -lWindowServer \
-      -lFoundation -framework IOKit -F${audiotoolbox}/System/Library/Frameworks -framework CoreAudio -lCoreFoundation -lobjc -lSystem \
+      -lFoundation -framework IOKit -F${audiotoolbox}/System/Library/Frameworks -framework CoreAudio -lobjc -lCoreFoundation -lSystem \
       -F${security}/System/Library/Frameworks -framework Security \
       -o Settings
 

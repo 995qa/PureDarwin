@@ -34,10 +34,16 @@ target_sources(libSystem_B_stub PRIVATE
     # mach-o getsection helpers (getsectiondata/getsegmentdata/... ) that
     # libobjc references; libmacho isn't otherwise compiled into PD libSystem.
     ${CMAKE_SOURCE_DIR}/tools/cctools/libmacho/getsecbyname.c
+    # end(3)
+    ${CMAKE_SOURCE_DIR}/tools/cctools/libmacho/get_end.c
     # NXGetArchInfo* - also libmacho, and also part of libSystem on Darwin.
     ${CMAKE_SOURCE_DIR}/tools/cctools/libmacho/arch.c
     # mach-o/utils.h (macOS 13) arch-name helpers, over that same table.
-    ${CMAKE_SOURCE_DIR}/tools/cctools/libmacho/utils.c)
+    ${CMAKE_SOURCE_DIR}/tools/cctools/libmacho/utils.c
+    # swap.c gives the swap_* functions that libSystem.exports names.
+    ${CMAKE_SOURCE_DIR}/tools/cctools/libmacho/swap.c)
+# The PD copies of these helpers are not built when swap.c is in the link.
+target_compile_definitions(libSystem_B_stub PRIVATE PD_LIBMACHO_SWAP=1)
 
 target_link_options(libSystem_B_stub PRIVATE
     -compatibility_version 1.0.0
@@ -73,6 +79,7 @@ if(PUREDARWIN_ARM64 OR PUREDARWIN_ARM32 OR PUREDARWIN_RISCV64)
         list(REMOVE_DUPLICATES _libsystem_export_lines)
     else()
         list(FILTER _libsystem_export_lines EXCLUDE REGEX "\\$(UNIX2003|INODE64|1050)$")
+        list(FILTER _libsystem_export_lines EXCLUDE REGEX "^_(fts_.*|n?ftw|scandir_b|seekdir|telldir|[fl]?statx_np)$")
     endif()
     list(FILTER _libsystem_export_lines EXCLUDE REGEX "__ZNSt3__1plIc.*ERKS9_PKS6_")
     # Symbols that only exist on x86. Exporting one that was never built makes

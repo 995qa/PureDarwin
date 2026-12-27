@@ -9,6 +9,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 #import <AppKit/PDControlDrawing.h>
 #import <AppKit/NSView.h>
+#import "NSLayoutPrivate.h"
 #include <stdio.h>
 #include <stdlib.h>
 #import <AppKit/NSTextInputContext.h>
@@ -127,7 +128,7 @@ static BOOL NSViewLayersEnabled=NO;
     _isHidden=(vFlags&0x80000000)?YES:NO;
     _tag= 0; // IB assigns a default tag id of 0 - which is different from the default in the docs.
     if([keyed containsValueForKey:@"NSTag"])
-     _tag=[keyed decodeIntForKey:@"NSTag"];
+     _tag=[keyed decodeIntegerForKey:@"NSTag"];
 
     // Subviews come in from the nib in back to front order
     [_subviews addObjectsFromArray:[keyed decodeObjectForKey:@"NSSubviews"]];
@@ -141,13 +142,11 @@ static BOOL NSViewLayersEnabled=NO;
     _trackingAreas=[[NSMutableArray alloc] init];
     [self setWantsLayer:[keyed decodeBoolForKey:@"NSViewIsLayerTreeHost"]];
 
+
     _layerContentsRedrawPolicy=[keyed decodeIntegerForKey:@"NSViewLayerContentsRedrawPolicy"];
 
     _contentFilters=[[keyed decodeObjectForKey:@"NSViewContentFilters"] retain];
-    // auto Layout: the constraints IB archived on this view, and whether its frame was meant to come from them
-    [self addConstraints:[keyed decodeObjectForKey:@"NSViewConstraints"]];
-    if([keyed containsValueForKey:@"NSDoNotTranslateAutoresizingMask"])
-     [self setTranslatesAutoresizingMaskIntoConstraints:![keyed decodeBoolForKey:@"NSDoNotTranslateAutoresizingMask"]];
+    [self _pdDecodeLayout:keyed];
    }
    else {
     [NSException raise:NSInvalidArgumentException format:@"%@ can not initWithCoder:%@",[self class], [coder class]];
@@ -505,7 +504,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
    return _autoresizesSubviews;
 }
 
--(unsigned)autoresizingMask {
+-(NSAutoresizingMaskOptions)autoresizingMask {
    return _autoresizingMask;
 }
 
@@ -513,7 +512,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
    return _focusRingType;
 }
 
--(int)tag {
+-(NSInteger)tag {
    return _tag;
 }
 
@@ -538,7 +537,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
    [self setNeedsDisplay:YES];
 }
 
--(int)gState {
+-(NSInteger)gState {
    return 0;
 }
 
@@ -684,7 +683,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
 
     if(result) {
      NSArray *itemArray=[result itemArray];
-     int i,count=[itemArray count];
+     NSInteger i,count=[itemArray count];
      for(i=0;i<count;i++) {
       NSMenuItem *item = [itemArray objectAtIndex:i];
       [item setTarget:self];
@@ -724,8 +723,8 @@ static inline void buildTransformsIfNeeded(NSView *self) {
    return toolTip;
 }
 
--viewWithTag:(int)tag {
-   int i,count=[_subviews count];
+-viewWithTag:(NSInteger)tag {
+   NSInteger i,count=[_subviews count];
 
    if(_tag==tag)
     return self;
@@ -754,7 +753,7 @@ static inline void buildTransformsIfNeeded(NSView *self) {
         // Subviews are ordered back to front so we need to go
         // front to back in order to hit test correctly.
         NSArray *subviews = [self subviews];
-        int      count = [subviews count];
+        NSInteger      count = [subviews count];
 
         while (--count >= 0) {
             NSView *check = [subviews objectAtIndex: count];
@@ -951,6 +950,8 @@ static void updateMetalLayer(NSView *self){
    if(_autoresizesSubviews){
     [self resizeSubviewsWithOldSize:oldSize];
    }
+   if(!NSEqualSizes(oldFrame.size,_frame.size))
+    PDLayoutSizeChanged(self);
 
     NSRect layerFrame=_frame;
 
@@ -1071,7 +1072,7 @@ void PDViewControllersAppear(NSView *view, BOOL appear, BOOL recurse);
         updateMetalLayer(self);
         // constraints and layout code of a view that joins a window run once it is there
         if(window!=nil && [self superview]!=nil)
-         [self _pdScheduleLayout];
+         PDLayoutMark(self,YES);
     }
 }
 
@@ -1188,7 +1189,7 @@ void PDViewControllersAppear(NSView *view, BOOL appear, BOOL recurse);
    _autoresizesSubviews=flag;
 }
 
--(void)setAutoresizingMask:(unsigned int)mask {
+-(void)setAutoresizingMask:(NSAutoresizingMaskOptions)mask {
    _autoresizingMask=mask;
 }
 
@@ -1197,7 +1198,7 @@ void PDViewControllersAppear(NSView *view, BOOL appear, BOOL recurse);
    [self setNeedsDisplay:YES];
 }
 
--(void)setTag:(int)tag {
+-(void)setTag:(NSInteger)tag {
    _tag=tag;
 }
 
@@ -1470,6 +1471,8 @@ static char trackingRectTagKey;
    BOOL wasHidden=[self isHiddenOrHasHiddenAncestor];
 
    [self retain];
+   if(removeFrom!=nil)
+    PDLayoutForget(self);
    [removeFrom willRemoveSubview:self];
    [self _deepResignFirstResponder];
    [self _setSuperview:nil];
@@ -1481,7 +1484,8 @@ static char trackingRectTagKey;
    BOOL hidden=[self isHiddenOrHasHiddenAncestor];
    if(wasHidden!=hidden)
     [self _notifyHiddenStateChanged:hidden];
-   [self release];
+   // the caller may still put the view elsewhere, so it lives until the pool drains
+   [self autorelease];
 }
 
 -(void)viewWillMoveToSuperview:(NSView *)view {
@@ -1505,11 +1509,15 @@ static char trackingRectTagKey;
 }
 
 -(void)resizeSubviewsWithOldSize:(NSSize)oldSize {
-   int i,count=[_subviews count];
+   NSInteger i,count=[_subviews count];
 
-   for(i=0;i<count;i++)
-    [[_subviews objectAtIndex:i] resizeWithOldSuperviewSize:oldSize];
-   [self _pdLayoutConstraints];
+   for(i=0;i<count;i++){
+    NSView *view=[_subviews objectAtIndex:i];
+
+    // the others get their places from constraints
+    if(!PDLayoutInUse || [view translatesAutoresizingMaskIntoConstraints])
+     [view resizeWithOldSuperviewSize:oldSize];
+   }
 }
 
 -(void)resizeWithOldSuperviewSize:(NSSize)oldSize {
@@ -1806,17 +1814,95 @@ static CGFloat backingScale(NSView *self){
    }
 }
 
-// only the layer tree changed, so recomposite it over what the views last drew: as with CoreAnimation
-// a sublayer or contents change does not run -drawRect: (Gecko commits ~60 frames a second)
+// the rect being drawn into the window, so focus reports that and not the whole view
+static const NSRect *focusDamage;
+static void clearRectsBeingRedrawn(NSView *self);
+
+// draws the view and its subviews into the window once more. A layer still has its picture, its view is not asked for one:
+// that would change the layer and ask for the next frame
+-(void)_recompositeRect:(NSRect)rect {
+   rect=NSIntersectionRect(rect,[self visibleRect]);
+   if(NSIsEmptyRect(rect) || ![self canDraw])
+    return;
+   if(_layer==nil){
+    // -needsToDrawRect: answers for what is drawn now
+    clearRectsBeingRedrawn(self);
+    _rectsBeingRedrawn=NSZoneCalloc(NULL,1,sizeof(NSRect));
+    _rectsBeingRedrawn[0]=rect;
+    _rectsBeingRedrawnCount=1;
+    focusDamage=&rect;
+    [self lockFocus];
+    focusDamage=NULL;
+    CGContextClipToRect([[NSGraphicsContext currentContext] graphicsPort],rect);
+    _NSAppearanceDrawView(self,^{ [self drawRect:rect]; });
+    [self unlockFocus];
+    clearRectsBeingRedrawn(self);
+   }
+   for(NSView *child in [NSArray arrayWithArray:_subviews])
+    [child _recompositeRect:NSIntersectionRect([self convertRect:rect toView:child],[child bounds])];
+   [self _drawLayerContextInRect:rect];
+}
+
+// views in front of this one lose their pixels when what is behind them is drawn again
+-(void)_recompositeViewsInFrontOfRect:(NSRect)rect {
+   for(NSView *view=self;[view superview]!=nil;view=[view superview]){
+    NSArray *siblings=[NSArray arrayWithArray:[[view superview] subviews]];
+
+    for(NSUInteger i=[siblings indexOfObjectIdenticalTo:view]+1;i<[siblings count];i++){
+     NSView *front=[siblings objectAtIndex:i];
+
+     [front _recompositeRect:NSIntersectionRect([self convertRect:rect toView:front],[front bounds])];
+    }
+   }
+}
+
+// draws the views in front of this one again inside rect, they lose their pixels there when this one is drawn alone
+-(void)_displayViewsInFrontOfRect:(NSRect)rect {
+   for(NSView *view=self;[view superview]!=nil;view=[view superview]){
+    NSArray *siblings=[NSArray arrayWithArray:[[view superview] subviews]];
+
+    for(NSUInteger i=[siblings indexOfObjectIdenticalTo:view]+1;i<[siblings count];i++){
+     NSView *front=[siblings objectAtIndex:i];
+     NSRect covered=NSIntersectionRect([self convertRect:rect toView:front],[front bounds]);
+
+     if(![front isHidden] && !NSIsEmptyRect(covered))
+      [front displayRectIgnoringOpacity:covered];
+    }
+   }
+}
+
+// NSOpenGLContext.m
+extern BOOL _NSOpenGLFrameCoversLayer(CALayer *layer);
+
+// only the layer tree changed, so recomposite it with what the views drew. What is behind comes first, a layer can be
+// clear where it was not before, also one that says it is opaque (Qt's are)
 -(void)layerContextNeedsDisplay:(CALayerContext *)context {
    if(![self canDraw])
     return;
-   [self _drawLayerContext];
-   [[self window] flushWindow];
+   NSWindow *window=[self window];
+   NSRect inWindow=[self convertRect:[self bounds] toView:nil];
+   // a game's frame hides all of what is behind it, drawing that first costs a small GPU one more full pass per frame.
+   // On half a pixel the edges would mix with it
+   BOOL covers=NSEqualRects(inWindow,NSIntegralRect(inWindow)) && _NSOpenGLFrameCoversLayer(_layer);
+   NSView *root=covers ? self : [self opaqueAncestor];
+
+   if(root==nil)
+    root=self;
+   NSRect rect=[self convertRect:[self visibleRect] toView:root];
+
+   // the window shows nothing of it before all of it is there
+   [window disableFlushWindow];
+   @try {
+    [root _recompositeRect:rect];
+    [root _recompositeViewsInFrontOfRect:rect];
+   } @finally {
+    [window enableFlushWindow];
+   }
+   [window flushWindow];
 }
 
 // the ES renderer's texture drawn into the GPU window context where that can be done, nothing is read back
--(BOOL)_drawLayerTextureOnGPU {
+-(BOOL)_drawLayerTextureOnGPUInRect:(NSRect)rect {
    unsigned texture=[_layerContext GLESTexture];
    CGContextRef port=[[[self window] graphicsContext] graphicsPort];
    NSRect bounds=[self bounds];
@@ -1824,11 +1910,11 @@ static CGFloat backingScale(NSView *self){
 
    if(texture==0 || port==NULL)
     return NO;
-   [[self window] _addDamage:[self convertRect:[self visibleRect] toView:nil]];
+   [[self window] _addDamage:[self convertRect:rect toView:nil]];
    CGContextSaveGState(port);
    CGContextResetClip(port);
    CGContextSetCTM(port,[self transformToWindow]);
-   CGContextClipToRect(port,[self visibleRect]);
+   CGContextClipToRect(port,rect);
    if([self isFlipped]){
     CGContextTranslateCTM(port,0,NSMaxY(bounds)+NSMinY(bounds));
     CGContextScaleCTM(port,1,-1);
@@ -1869,8 +1955,9 @@ static void attachRemoteLayers(NSView *view, CALayer *parent, CGPoint origin, NS
    }
 }
 
-// the layer tree renders offscreen, its pixels go into the window over what the views drew
--(void)_drawLayerContext {
+// the layer tree renders offscreen, its pixels go into the window over what the views drew, inside rect only:
+// the views in front are drawn again just there and would lose the rest of theirs
+-(void)_drawLayerContextInRect:(NSRect)rect {
    CGImageRef image;
 
 
@@ -1887,7 +1974,7 @@ static void attachRemoteLayers(NSView *view, CALayer *parent, CGPoint origin, NS
    if([[_layer sublayers] count]==0 && [_layer contents]==nil && [_layer backgroundColor]==NULL && [_layer borderWidth]==0)
     return;
    [_layerContext render];
-   if(_remoteSurfaceLayers==nil && [self _drawLayerTextureOnGPU])
+   if(_remoteSurfaceLayers==nil && [self _drawLayerTextureOnGPUInRect:rect])
     return;
    if((image=[_layerContext createImage])==NULL)
     return;
@@ -1900,11 +1987,11 @@ static void attachRemoteLayers(NSView *view, CALayer *parent, CGPoint origin, NS
     CGImageRelease(image);
     return;
    }
-   [[self window] _addDamage:[self convertRect:[self visibleRect] toView:nil]];
+   [[self window] _addDamage:[self convertRect:rect toView:nil]];
    CGContextSaveGState(port);
    CGContextResetClip(port);
    CGContextSetCTM(port,[self transformToWindow]);
-   CGContextClipToRect(port,[self visibleRect]);
+   CGContextClipToRect(port,rect);
    if([self isFlipped]){
     CGContextTranslateCTM(port,0,NSMaxY(bounds)+NSMinY(bounds));
     CGContextScaleCTM(port,1,-1);
@@ -2000,13 +2087,22 @@ static CALayer *nextSiblingLayerInAncestor(NSView *view, NSView *ancestor) {
    }
 }
 
+// Unity's view makes no layer of its own while it draws with OpenGL, a view that wants one still gets a plain one
+static CALayer *newBackingLayer(NSView *self,BOOL wanted) {
+   CALayer *layer=[self makeBackingLayer];
+
+   if(layer==nil && wanted)
+    layer=[CALayer layer];
+   return [layer retain];
+}
+
 -(void)_createLayersInTreeIfNeeded {
    // a backing CAMetalLayer (makeBackingLayer overridden, as Metal and Vulkan views do) goes to its own
    // subsurface, which needs no CALayer renderer
    if(!NSViewLayersEnabled){
     // a view that asks for a layer gets one as on macOS: apps take -layer as the root of their own tree
     // (Firefox adds its tiles under it), so it renders like a hosted layer
-    CALayer *layer=_layer==nil ? [self makeBackingLayer] : nil;
+    CALayer *layer=_layer==nil ? [newBackingLayer(self,_wantsLayer) autorelease] : nil;
 
     if(layer!=nil && (_wantsLayer || isSurfaceLayer(layer))){
      [self setLayer:layer];
@@ -2020,7 +2116,7 @@ static CALayer *nextSiblingLayerInAncestor(NSView *view, NSView *ancestor) {
    }
 
    if(_layer==nil){
-    _layer=[[self makeBackingLayer] retain];
+    _layer=newBackingLayer(self,YES);
     configureLayerGeometry(self);
     // a backing CAMetalLayer made once the view is in its window needs the window's surface now
     updateMetalLayer(self);
@@ -2193,7 +2289,7 @@ static CALayer *nextSiblingLayerInAncestor(NSView *view, NSView *ancestor) {
 }
 
 static void removeRectFromInvalidInVisibleRect(NSView *self,NSRect rect,NSRect visibleRect) {
-   int count=self->_invalidRectCount;
+   NSInteger count=self->_invalidRectCount;
 
    while(--count>=0){
     self->_invalidRects[count]=NSIntersectionRect(self->_invalidRects[count],visibleRect);
@@ -2331,6 +2427,12 @@ static void noteInvalidatedWhileDrawing(NSView *self){
    // for subclasses that set their layer's contents themselves
 }
 
+// back to how a view starts, before it shows something else
+-(void)prepareForReuse {
+   [self setAlphaValue:1.0];
+   [self setHidden:NO];
+}
+
 -(void)viewWillDraw {
     [_subviews makeObjectsPerformSelector:_cmd];
 }
@@ -2395,8 +2497,6 @@ static NSGraphicsContext *graphicsContextForView(NSView *view){
    return [[view window] graphicsContext];
 }
 
-// the rect -displayRectIgnoringOpacity: is drawing, so focus reports that and not the whole view
-static const NSRect *focusDamage;
 
 -(void)_lockFocusInContext:(NSGraphicsContext *)context {
     CGContextRef graphicsPort=[context graphicsPort];
@@ -2570,6 +2670,7 @@ static const NSRect *focusDamage;
 }
 
 -(void)display {
+   [self viewWillDraw];
    [self displayRect:[self visibleRect]];
 }
 
@@ -2648,12 +2749,63 @@ static const NSRect *focusDamage;
     }
 }
 
+// the parts of rect outside the first count of seen, one at a time and without overlap
+static void eachNewPart(NSRect rect,const NSRect *seen,NSUInteger count,void (^part)(NSRect)) {
+   for(NSUInteger i=0;i<count;i++){
+    NSRect both=NSIntersectionRect(rect,seen[i]);
+
+    if(NSIsEmptyRect(both))
+     continue;
+    NSRect rest[4]={
+     NSMakeRect(NSMinX(rect),NSMinY(rect),NSWidth(rect),NSMinY(both)-NSMinY(rect)),
+     NSMakeRect(NSMinX(rect),NSMaxY(both),NSWidth(rect),NSMaxY(rect)-NSMaxY(both)),
+     NSMakeRect(NSMinX(rect),NSMinY(both),NSMinX(both)-NSMinX(rect),NSHeight(both)),
+     NSMakeRect(NSMaxX(both),NSMinY(both),NSMaxX(rect)-NSMaxX(both),NSHeight(both)),
+    };
+    for(int k=0;k<4;k++)
+     if(!NSIsEmptyRect(rest[k]))
+      eachNewPart(rest[k],seen+i+1,count-i-1,part);
+    return;
+   }
+   part(rect);
+}
+
 -(void)displayRect:(NSRect)rect {
    NSView *opaque=[self opaqueAncestor];
+   NSWindow *window=[self window];
+   const NSRect *rects=NULL;
+   NSInteger count=0;
+   NSRect *drawn=NULL;
 
    if(opaque!=self)
     rect=[self convertRect:rect toView:opaque];
+   rect=NSIntersectionRect(rect,[opaque visibleRect]);
+   if(opaque==nil || NSIsEmptyRect(rect))
+    return;
+   // several rects are what gets drawn, not all of their union, and drawing clears them
+   [opaque getRectsBeingDrawn:&rects count:&count];
+   if(count>1){
+    drawn=NSZoneMalloc(NULL,sizeof(NSRect)*count);
+    memcpy(drawn,rects,sizeof(NSRect)*count);
+   }
+
+   // shown together with the views in front, which would be missing for a moment
+   [window disableFlushWindow];
    [opaque displayRectIgnoringOpacity:rect];
+   // each part once, a see-through view drawn twice in a place would get darker there
+   if(drawn==NULL)
+    [opaque _displayViewsInFrontOfRect:rect];
+   else {
+    for(NSInteger i=0;i<count;i++){
+     NSRect r=NSIntersectionRect(drawn[i],rect);
+
+     if(!NSIsEmptyRect(r))
+      eachNewPart(r,drawn,i,^(NSRect part){ [opaque _displayViewsInFrontOfRect:part]; });
+    }
+    NSZoneFree(NULL,drawn);
+   }
+   [window enableFlushWindow];
+   [window flushWindow];
 }
 
 -(void)displayRectIgnoringOpacity:(NSRect)rect {
@@ -2671,10 +2823,25 @@ static const NSRect *focusDamage;
     drawingViews[drawingSlot].invalidated=NO;
    }
 
+   // a layer has its own opacity, any other view fades here with all it holds
+   CGFloat      alpha=_layer!=nil?1:[self alphaValue];
+   CGContextRef fading=NULL;
+
+   if(alpha<1 && [self canDraw]){
+    [self lockFocus];
+    fading=[[NSGraphicsContext currentContext] graphicsPort];
+    CGContextClipToRect(fading,rect);
+    CGContextConcatCTM(fading,CGAffineTransformInvert(CGContextGetCTM(fading)));
+    CGContextSetAlpha(fading,alpha);
+    CGContextBeginTransparencyLayer(fading,NULL);
+   }
+
    // a view answering -displayLayer: fills its layer that way, as CoreAnimation asks the delegate first (Qt does this)
    BOOL displaysLayer=_layer!=nil && [_layer delegate]==self && [self respondsToSelector:@selector(displayLayer:)];
 
-   if ([self canDraw] && _layer!=nil && (displaysLayer || [self wantsUpdateLayer]) && ![NSGraphicsContext inQuartzDebugMode]) {
+   if(alpha<=0)
+    ;
+   else if ([self canDraw] && _layer!=nil && (displaysLayer || [self wantsUpdateLayer]) && ![NSGraphicsContext inQuartzDebugMode]) {
       // as on macOS a view that updates its layer itself gets no drawing context: no backing bitmap
       // per display (4 MB at window size), no snapshot into the layer
       if(displaysLayer)
@@ -2737,7 +2904,11 @@ static const NSRect *focusDamage;
        }
    }
 
-   [self _drawLayerContext];
+   [self _drawLayerContextInRect:rect];
+   if(fading!=NULL){
+    CGContextEndTransparencyLayer(fading);
+    [self unlockFocus];
+   }
 
     // Don't do anything to interfere with what will be drawn in non-debug mode
     BOOL invalidatedWhileDrawing=drawingSlot>=0 && drawingViews[drawingSlot].invalidated;
@@ -2778,6 +2949,20 @@ static void displayIntoContext(NSView *self,NSRect rect,NSGraphicsContext *conte
     CGContextScaleCTM(port,1,-1);
    }
    CGContextClipToRect(port,rect);
+   // the root is drawn as it is, a view inside it with its opacity
+   CGFloat           alpha=root?1:[self alphaValue];
+   CGAffineTransform here=CGContextGetCTM(port);
+
+   if(alpha<=0){
+    CGContextRestoreGState(port);
+    return;
+   }
+   if(alpha<1){
+    CGContextConcatCTM(port,CGAffineTransformInvert(here));
+    CGContextSetAlpha(port,alpha);
+    CGContextBeginTransparencyLayer(port,NULL);
+    CGContextConcatCTM(port,here);
+   }
    [[context focusStack] addObject:self];
    [self drawRect:rect];
    for(NSView *child in [self subviews]){
@@ -2792,6 +2977,8 @@ static void displayIntoContext(NSView *self,NSRect rect,NSGraphicsContext *conte
     CGContextRestoreGState(port);
    }
    [[context focusStack] removeLastObject];
+   if(alpha<1)
+    CGContextEndTransparencyLayer(port);
    CGContextRestoreGState(port);
 }
 
@@ -2802,6 +2989,7 @@ static void displayIntoContext(NSView *self,NSRect rect,NSGraphicsContext *conte
    rect=NSIntersectionRect(rect,[self bounds]);
    if(NSIsEmptyRect(rect) || context==nil)
     return;
+   [self viewWillDraw];
    [NSGraphicsContext saveGraphicsState];
    [NSGraphicsContext setCurrentContext:context];
    displayIntoContext(self,rect,context,YES);
@@ -2927,7 +3115,7 @@ static void displayIntoContext(NSView *self,NSRect rect,NSGraphicsContext *conte
    return NSZeroPoint;
 }
 
--(NSRect)rectForPage:(int)page {
+-(NSRect)rectForPage:(NSInteger)page {
    return NSZeroRect;
 }
 
@@ -3015,7 +3203,7 @@ static void displayIntoContext(NSView *self,NSRect rect,NSGraphicsContext *conte
 }
 
 -(BOOL)performKeyEquivalent:(NSEvent *)event {
-   int i,count=[_subviews count];
+   NSInteger i,count=[_subviews count];
 
    for(i=0;i<count;i++){
     NSView *check=[_subviews objectAtIndex:i];

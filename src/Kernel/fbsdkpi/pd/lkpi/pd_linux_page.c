@@ -11,7 +11,7 @@
 
 #include "../../pd_fbsd_os.h"
 
-#define PD_PAGE_HASH	1024
+#define PD_PAGE_HASH	65536
 // the offset bits in a page. linux/page.h makes PAGE_MASK the linux one, the page bits
 #define PD_PAGE_OFFSET	((vm_paddr_t)PAGE_SIZE - 1)
 
@@ -74,11 +74,33 @@ pd_page_run_unhash(struct pd_page_run *run)
 	}
 }
 
+static void
+pd_page_run_publish(struct pd_page_run *run, bool imported)
+{
+	mtx_lock(&pd_page_lock);
+	for (unsigned long i = 0; i < run->npages; i++) {
+		vm_page_t m = &run->pages[i];
+		vm_page_t *head = &pd_page_hash[pd_page_bucket(m->phys_addr)];
+
+		m->ref_count = 1;
+		m->pd_run = run;
+		// Preserve the existing page identity for PFN lookups on aliased backing.
+		if (imported) {
+			vm_page_t existing = pd_page_find(m->phys_addr);
+
+			if (existing != NULL)
+				head = &existing->pd_hnext;
+		}
+		m->pd_hnext = *head;
+		*head = m;
+	}
+	mtx_unlock(&pd_page_lock);
+}
+
 static struct pd_page_run *
 pd_page_run_new(vm_paddr_t phys, void *kva, unsigned long npages, bool owned)
 {
 	struct pd_page_run *run;
-	unsigned long i;
 
 	run = malloc(sizeof(*run) + npages * sizeof(struct vm_page), M_DEVBUF, M_NOWAIT | M_ZERO);
 	if (run == NULL)
@@ -88,22 +110,41 @@ pd_page_run_new(vm_paddr_t phys, void *kva, unsigned long npages, bool owned)
 	run->kva = kva;
 	run->npages = npages;
 	run->owned = owned;
-
-	mtx_lock(&pd_page_lock);
-	for (i = 0; i < npages; i++) {
-		vm_page_t m = &run->pages[i];
-		unsigned b;
-
-		m->phys_addr = phys + ((vm_paddr_t)i << PAGE_SHIFT);
-		m->pd_kva = (char *)kva + (i << PAGE_SHIFT);
-		m->ref_count = 1;
-		m->pd_run = run;
-		b = pd_page_bucket(m->phys_addr);
-		m->pd_hnext = pd_page_hash[b];
-		pd_page_hash[b] = m;
+	for (unsigned long i = 0; i < npages; i++) {
+		run->pages[i].phys_addr = phys + ((vm_paddr_t)i << PAGE_SHIFT);
+		run->pages[i].pd_kva = kva == NULL ? NULL : (char *)kva + (i << PAGE_SHIFT);
 	}
-	mtx_unlock(&pd_page_lock);
+	pd_page_run_publish(run, false);
 	return run;
+}
+
+void *
+pd_lkpi_import_pages(void *source, unsigned int count,
+    void (*read_page)(void *, unsigned int, uint64_t *, void **))
+{
+	struct pd_page_run *run;
+
+	run = malloc(sizeof(*run) + (size_t)count * sizeof(struct vm_page), M_DEVBUF, M_NOWAIT | M_ZERO);
+	if (run == NULL)
+		return NULL;
+	run->npages = count;
+	for (unsigned int i = 0; i < count; i++) {
+		uint64_t phys;
+
+		read_page(source, i, &phys, &run->pages[i].pd_kva);
+		run->pages[i].phys_addr = phys;
+	}
+	pd_page_run_publish(run, true);
+	return run;
+}
+
+void
+pd_lkpi_get_imported_pages(void *handle, unsigned int count, void **pages)
+{
+	struct pd_page_run *run = handle;
+
+	for (unsigned int i = 0; i < count; i++)
+		pages[i] = &run->pages[i];
 }
 
 vm_page_t
@@ -170,20 +211,9 @@ linux_alloc_pages(gfp_t flags, unsigned int order)
 	return &run->pages[0];
 }
 
-void
-linux_free_pages(struct page *page, unsigned int order)
+static void
+pd_page_run_release(struct pd_page_run *run)
 {
-	struct pd_page_run *run;
-
-	if (page == NULL)
-		return;
-	// a page someone took with get_page stays until its last holder lets go
-	if (order == 0 && __atomic_load_n(&page->ref_count, __ATOMIC_ACQUIRE) > 1) {
-		__atomic_sub_fetch(&page->ref_count, 1, __ATOMIC_ACQ_REL);
-		return;
-	}
-
-	run = page->pd_run;
 	for (unsigned long i = 0; i < run->npages; i++) {
 		if (run->pages[i].pd_kva_cached != NULL) {
 			pdos_unmap_pages(run->pages[i].pd_kva);
@@ -204,6 +234,25 @@ linux_free_pages(struct page *page, unsigned int order)
 	if (run->owned)
 		pdos_free_contig(run->kva, (size_t)run->npages << PAGE_SHIFT);
 	free(run, M_DEVBUF);
+}
+
+void
+pd_lkpi_free_imported_pages(void *handle)
+{
+	pd_page_run_release(handle);
+}
+
+void
+linux_free_pages(struct page *page, unsigned int order)
+{
+	if (page == NULL)
+		return;
+	// a page someone took with get_page stays until its last holder lets go
+	if (order == 0 && __atomic_load_n(&page->ref_count, __ATOMIC_ACQUIRE) > 1) {
+		__atomic_sub_fetch(&page->ref_count, 1, __ATOMIC_ACQ_REL);
+		return;
+	}
+	pd_page_run_release(page->pd_run);
 }
 
 void
@@ -235,6 +284,8 @@ linux_free_kmem(vm_offset_t addr, unsigned int order)
 struct pd_vmalloc_block {
 	struct pd_vmalloc_block *next;
 	uintptr_t start, end;
+	// vmalloc_to_page made page records for it, vfree drops those too
+	bool paged;
 };
 static struct pd_vmalloc_block *pd_vmalloc_blocks;
 static struct mtx pd_vmalloc_lock;
@@ -251,6 +302,7 @@ pd_lkpi_vmalloc(size_t size, gfp_t flags)
 	b = malloc(sizeof(*b), M_KMALLOC, M_WAITOK);
 	b->start = (uintptr_t)p;
 	b->end = (uintptr_t)p + size;
+	b->paged = false;
 	mtx_lock(&pd_vmalloc_lock);
 	b->next = pd_vmalloc_blocks;
 	pd_vmalloc_blocks = b;
@@ -272,6 +324,47 @@ is_vmalloc_addr(const void *addr)
 	return found;
 }
 
+struct page *
+pd_lkpi_vmalloc_to_page(const void *addr)
+{
+	uintptr_t a = (uintptr_t)addr;
+	struct pd_vmalloc_block *b;
+
+	mtx_lock(&pd_vmalloc_lock);
+	for (b = pd_vmalloc_blocks; b != NULL; b = b->next) {
+		if (a >= b->start && a < b->end) {
+			b->paged = true;
+			break;
+		}
+	}
+	mtx_unlock(&pd_vmalloc_lock);
+	return b != NULL ? pd_lkpi_virt_to_page(addr) : NULL;
+}
+
+// the memory goes back to the heap, a record left behind would answer for whoever gets the page next
+static void
+pd_vmalloc_drop_pages(uintptr_t start, uintptr_t end)
+{
+	uintptr_t va;
+
+	for (va = start & ~(uintptr_t)PD_PAGE_OFFSET; va < end; va += PAGE_SIZE) {
+		vm_paddr_t pa = pdos_vtophys((void *)va);
+		struct pd_page_run *run = NULL;
+		vm_page_t m;
+
+		mtx_lock(&pd_page_lock);
+		m = pd_page_find(pa);
+		if (m != NULL && m->pd_kva == (void *)va)
+			run = m->pd_run;
+		if (run != NULL && run->owned)
+			run = NULL;
+		if (run != NULL)
+			pd_page_run_unhash(run);
+		mtx_unlock(&pd_page_lock);
+		free(run, M_DEVBUF);
+	}
+}
+
 void
 pd_lkpi_vfree(const void *addr)
 {
@@ -288,6 +381,8 @@ pd_lkpi_vfree(const void *addr)
 		}
 	}
 	mtx_unlock(&pd_vmalloc_lock);
+	if (b != NULL && b->paged)
+		pd_vmalloc_drop_pages(b->start, b->end);
 	free(b, M_KMALLOC);
 	free(__DECONST(void *, addr), M_KMALLOC);
 }

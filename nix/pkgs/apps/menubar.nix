@@ -29,7 +29,7 @@ stdenv.mkDerivation {
     # the Wi-Fi backend and screens the menu bar, Settings and the installer share
     cp ${wifiSrc}/pdwifi.c ${wifiSrc}/pdwifi.h ${wifiSrc}/PDWiFiUI.m ${wifiSrc}/PDWiFiUI.h .
     source ${../../lib/pcc.sh}
-    for f in main.m MenuBarView.m AboutPanel.m WiFiMenu.m SoundMenu.m BatteryMenu.m CalendarMenu.m pdwifi.c PDWiFiUI.m; do
+    for f in main.m MenuBarView.m StickyKeys.m AboutPanel.m WiFiMenu.m SoundMenu.m BatteryMenu.m CalendarMenu.m pdwifi.c PDWiFiUI.m; do
       pcc $cc $common -x objective-c -fno-objc-arc -fblocks -Wall -Wno-deprecated-declarations \
         -I. -I${wifiHeaders} -I${cryptoHeaders} \
         -I${libSystem}/usr/include -I${libobjc}/usr/include -I${corefoundation}/include \
@@ -61,7 +61,7 @@ stdenv.mkDerivation {
       ${librsvg}/bin/rsvg-convert -w 32 -h 32 Resources/$name.svg -o png/$name@2x.png
     done
     # the About window's logo
-    ${librsvg}/bin/rsvg-convert -w 192 -h 192 --keep-aspect-ratio Resources/beak.svg -o png/beak-large.png
+    ${librsvg}/bin/rsvg-convert -w 192 -h 192 --keep-aspect-ratio Resources/logo.svg -o png/logo-large.png
     ${librsvg}/bin/rsvg-convert -w 44 -h 44 Resources/search.svg -o png/search-large.png
     runHook postBuild
   '';

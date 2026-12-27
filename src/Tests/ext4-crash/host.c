@@ -8,6 +8,7 @@
  *   e4h run IMG LOGDIR [writers ops wdelay_us fdelay_us unmount]
  *   e4h crash IMG LOGDIR OUTDIR npoints trials seed
  *   e4h replay IMG
+ *   e4h verify IMG LOGDIR POINT WRITERS    the tree of the model load after a crash at POINT (loads.c)
  */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -24,11 +25,11 @@
 
 int kpi_run(int mode, int writers, int ops);
 
-static unsigned char *dev;        /* current view: what reads see */
-static size_t devsize;
+unsigned char *dev;               /* current view: what reads see */
+size_t devsize;
 static pthread_mutex_t devmtx = PTHREAD_MUTEX_INITIALIZER;
 static unsigned wdelay, fdelay;
-static int quiet;
+int host_quiet;
 
 enum { EV_W, EV_F, EV_M };
 struct ev { int kind; unsigned long long off; unsigned len; unsigned char *data; char *name; };
@@ -48,9 +49,10 @@ static void ev_add(int kind, unsigned long long off, const void *d, unsigned len
 	e->name = name ? strdup(name) : NULL;
 }
 
-void *host_malloc(unsigned long n, int zero) { void *p = zero ? calloc(1, n ? n : 1) : malloc(n ? n : 1); if (!p) abort(); return p; }
+void *host_malloc(unsigned long n, int zero) { if (n > 256ul << 20) host_die("allocation over 256 MB"); void *p = zero ? calloc(1, n ? n : 1) : malloc(n ? n : 1); if (!p) abort(); return p; }
 void host_free(void *p) { free(p); }
-void host_log(const char *fmt, __builtin_va_list ap) { if (!quiet) vfprintf(stderr, fmt, ap); }
+void host_log(const char *fmt, __builtin_va_list ap) { if (!host_quiet) vfprintf(stderr, fmt, ap); }
+void host_print(const char *m) { fprintf(stderr, "%s\n", m); }
 void host_die(const char *m) { fprintf(stderr, "e4h: fatal: %s\n", m); abort(); }
 unsigned long long host_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (unsigned long long)t.tv_sec * 1000000ull + (unsigned long long)t.tv_nsec / 1000; }
 void host_usleep(unsigned us) { usleep(us); }
@@ -92,7 +94,7 @@ void host_rw_wr(void *l) { pthread_rwlock_wrlock(l); }
 void host_rw_unlock(void *l) { pthread_rwlock_unlock(l); }
 struct thr { void (*fn)(void *); void *arg; pthread_t t; };
 static void *thr_main(void *a) { struct thr *t = a; t->fn(t->arg); return NULL; }
-void *host_thread(void (*fn)(void *), void *arg) { struct thr *t = malloc(sizeof(*t)); t->fn = fn; t->arg = arg; pthread_create(&t->t, NULL, thr_main, t); return t; }
+void *host_thread(void (*fn)(void *), void *arg) { struct thr *t = malloc(sizeof(*t)); t->fn = fn; t->arg = arg; if (pthread_create(&t->t, NULL, thr_main, t)) host_die("no thread"); return t; }
 void host_thread_exit(void) { pthread_exit(NULL); }
 void host_join(void *p) { struct thr *t = p; pthread_join(t->t, NULL); free(t); }
 static unsigned rseed = 1;
@@ -102,11 +104,40 @@ unsigned host_rand(void) { unsigned r; pthread_mutex_lock(&rmtx); rseed = rseed 
 /* The device: one FIFO queue served by one worker, like a USB stick with queue
  * depth 1. A request's write lands in the event log when it completes; a flush
  * completes after every request queued before it. */
-struct req { int kind, fast; unsigned long long off; void *buf; unsigned len; volatile int done; struct req *next; };
+struct req { int kind, fast, err; unsigned long long off; void *buf; unsigned len; volatile int done; struct req *next; };
 static struct req *qhead, *qtail;
 static pthread_mutex_t qm = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t qc = PTHREAD_COND_INITIALIZER, qdone = PTHREAD_COND_INITIALIZER;
 static int worker_up;
+
+/* One I/O error, or none after it works: E4H_FAILWRITE=N the Nth metadata write, E4H_FAILDATA=N the Nth write of file
+ * data, E4H_FAILFLUSH=N the Nth flush, E4H_GONE=N everything from the Nth of any of these on. With E4H_LANDS a failed
+ * write is on the disk all the same. Counted from when the load starts, for e4h replay with E4H_EARLY at once */
+int host_armed, host_faulted, host_gone;
+static int left[4];
+void host_arm(void)
+{
+	const char *n[4] = { "E4H_FAILDATA", "E4H_FAILWRITE", "E4H_FAILFLUSH", "E4H_GONE" };
+	int i;
+	for (i = 0; i < 4; i++) left[i] = getenv(n[i]) ? atoi(getenv(n[i])) : 0;
+	host_armed = 1;
+}
+// devmtx held: 1 if this request fails
+static int fault(const struct req *r)
+{
+	int what = r->kind == 2 ? 2 : r->kind == 1 ? !r->fast : -1;
+	if (host_gone) return 1;
+	if (!host_armed || what < 0) return 0;
+	if (left[3] > 0 && --left[3] == 0) host_gone = 1;
+	else if (left[what] <= 0 || --left[what] != 0) return 0;
+	if (r->kind == 1 && getenv("E4H_LANDS") && r->off <= devsize && r->len <= devsize - r->off) {
+		memcpy(dev + r->off, r->buf, r->len);
+		ev_add(EV_W, r->off, r->buf, r->len, NULL);
+	}
+	ev_add(EV_M, 0, NULL, 0, "F");
+	host_faulted = 1;
+	return 1;
+}
 
 static void *dev_worker(void *a)
 {
@@ -118,13 +149,17 @@ static void *dev_worker(void *a)
 		r = qhead; qhead = r->next; if (!qhead) qtail = NULL;
 		pthread_mutex_unlock(&qm);
 		pthread_mutex_lock(&devmtx);
-		if (r->kind == 0) {
-			if (r->off + r->len > devsize) host_die("read past end");
-			memcpy(r->buf, dev + r->off, r->len);
+		if (fault(r)) {
+			r->err = 1;
+		} else if (r->kind == 0) {
+			if (r->off > devsize || r->len > devsize - r->off) r->err = 1;
+			else memcpy(r->buf, dev + r->off, r->len);
 		} else if (r->kind == 1) {
-			if (r->off + r->len > devsize) host_die("write past end");
-			memcpy(dev + r->off, r->buf, r->len);
-			ev_add(EV_W, r->off, r->buf, r->len, NULL);
+			if (r->off > devsize || r->len > devsize - r->off) r->err = 1;
+			else {
+				memcpy(dev + r->off, r->buf, r->len);
+				ev_add(EV_W, r->off, r->buf, r->len, NULL);
+			}
 		} else {
 			ev_add(EV_F, 0, NULL, 0, NULL);
 		}
@@ -145,9 +180,10 @@ void *host_io(int kind, unsigned long long off, void *buf, unsigned len, int fas
 	struct req *r = calloc(1, sizeof(*r));
 	r->kind = kind; r->off = off; r->buf = buf; r->len = len; r->fast = fast;
 	if (fast) {                    // page-cache I/O: no queueing, no delay
-		if (off + len > devsize) host_die("fast I/O past end");
+		if (off > devsize || len > devsize - off) { r->err = r->done = 1; return r; }
 		pthread_mutex_lock(&devmtx);
-		if (kind == 0) memcpy(buf, dev + off, len);
+		if (fault(r)) r->err = 1;
+		else if (kind == 0) memcpy(buf, dev + off, len);
 		else { memcpy(dev + off, buf, len); ev_add(EV_W, off, buf, len, NULL); }
 		pthread_mutex_unlock(&devmtx);
 		r->done = 1;
@@ -161,17 +197,21 @@ void *host_io(int kind, unsigned long long off, void *buf, unsigned len, int fas
 	pthread_mutex_unlock(&qm);
 	return r;
 }
-void host_io_wait(void *p)
+int host_io_wait(void *p)
 {
 	struct req *r = p;
+	int err;
 	pthread_mutex_lock(&qm);
 	while (!r->done) pthread_cond_wait(&qdone, &qm);
 	pthread_mutex_unlock(&qm);
+	err = r->err;
 	free(r);
+	return err;
 }
-void host_dev_read(unsigned long long off, void *buf, unsigned len) { host_io_wait(host_io(0, off, buf, len, 0)); }
-void host_dev_write(unsigned long long off, const void *buf, unsigned len) { host_io_wait(host_io(1, off, (void *)buf, len, 0)); }
-void host_dev_flush(void) { host_io_wait(host_io(2, 0, NULL, 0, 0)); }
+unsigned long long host_dev_size(void) { return devsize; }
+int host_dev_read(unsigned long long off, void *buf, unsigned len) { return host_io_wait(host_io(0, off, buf, len, 0)); }
+int host_dev_write(unsigned long long off, const void *buf, unsigned len) { return host_io_wait(host_io(1, off, (void *)buf, len, 0)); }
+int host_dev_flush(void) { return host_io_wait(host_io(2, 0, NULL, 0, 0)); }
 void host_marker(const char *name, const void *data, unsigned len)
 {
 	pthread_mutex_lock(&devmtx);
@@ -191,6 +231,7 @@ void host_lat(int op, unsigned long long us)
 	if (nlat[op] < LMAX) lat[op][nlat[op]++] = us;
 	pthread_mutex_unlock(&lmtx);
 }
+void host_stat(const char *name, unsigned long long v) { printf("%s %llu\n", name, v); }
 static int cmpu(const void *a, const void *b) { unsigned long long x = *(const unsigned long long *)a, y = *(const unsigned long long *)b; return x < y ? -1 : x > y; }
 extern unsigned long long kpi_max_hold;
 extern int kpi_trace_holds;
@@ -208,7 +249,7 @@ static void lat_report(void)
 	}
 }
 
-static void load(const char *img)
+void host_load(const char *img)
 {
 	int fd = open(img, O_RDONLY);
 	struct stat st;
@@ -226,10 +267,12 @@ static void save(const char *path, const unsigned char *buf)
 {
 	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0) { perror(path); exit(2); }
-	for (size_t o = 0; o < devsize; ) {
-		ssize_t n = pwrite(fd, buf + o, devsize - o, (off_t)o);
-		if (n <= 0) { perror(path); exit(2); }
-		o += (size_t)n;
+	// zeros stay holes, a crash test writes thousands of images
+	if (ftruncate(fd, (off_t)devsize)) { perror(path); exit(2); }
+	for (size_t o = 0; o < devsize; o += 4096) {
+		size_t n = devsize - o < 4096 ? devsize - o : 4096;
+		static const unsigned char z[4096];
+		if (memcmp(buf + o, z, n) && pwrite(fd, buf + o, n, (off_t)o) != (ssize_t)n) { perror(path); exit(2); }
 	}
 	close(fd);
 }
@@ -245,10 +288,16 @@ static int cmd_run(int argc, char **argv)
 	int e;
 	wdelay = argc > 6 ? (unsigned)atoi(argv[6]) : 0;
 	fdelay = argc > 7 ? (unsigned)atoi(argv[7]) : 0;
-	load(img);
+	host_load(img);
 	kpi_trace_holds = getenv("E4H_TRACE") != NULL;
+	{ extern int kpi_through; kpi_through = getenv("E4H_THROUGH") != NULL; }
 	{ extern int kpi_fastzero; kpi_fastzero = getenv("E4H_FASTZERO") != NULL; }
-	recording = 1;
+	// E4H_LOAD=reuse deletes durable files while new ones are written, E4H_FULL=PCT fills the disk first
+	{ extern int kpi_load, kpi_full_pct; extern const char *kpi_names; const char *l = getenv("E4H_LOAD"), *u = getenv("E4H_FULL");
+	  kpi_load = l == NULL ? 0 : !strcmp(l, "reuse") ? 1 : !strcmp(l, "split") ? 2 : !strcmp(l, "churn") ? 3 : !strcmp(l, "links") ? 4 : !strcmp(l, "model") ? 5 : !strcmp(l, "race") ? 6 : !strcmp(l, "append") ? 7 : !strcmp(l, "names") ? 8 : !strcmp(l, "below") ? 9 : !strcmp(l, "stale") ? 10 : 0; if (getenv("E4H_NAMES")) kpi_names = getenv("E4H_NAMES"); kpi_full_pct = u ? atoi(u) : 0; }
+	{ extern int kpi_fail_commit; const char *n = getenv("E4H_FAILCOMMIT"); kpi_fail_commit = n ? atoi(n) : 0; }
+	{ extern int kpi_seed; const char *n = getenv("E4H_SEED"); if (n) kpi_seed = atoi(n); }
+	recording = getenv("E4H_NORECORD") == NULL;
 	e = kpi_run(unmount ? 2 : 0, writers, ops);
 	recording = 0;
 	lat_report();
@@ -263,6 +312,16 @@ static int cmd_run(int argc, char **argv)
 		fwrite(&x->kind, sizeof(int), 1, f); fwrite(&x->off, 8, 1, f); fwrite(&x->len, 4, 1, f);
 		if (x->len) fwrite(x->data, 1, x->len, f);
 		fwrite(&nl, 4, 1, f); if (nl) fwrite(x->name, 1, nl, f);
+	}
+	fclose(f);
+	snprintf(p, sizeof(p), "%s/hist", dir);           // the model's markers alone, verify reads them for every image
+	f = fopen(p, "wb");
+	for (i = 0; i < nev; i++) {
+		struct ev *x = &evs[i];
+		unsigned nl;
+		if (x->kind != EV_M || !strchr("VSO", x->name[0])) continue;
+		nl = (unsigned)strlen(x->name);
+		fwrite(&i, sizeof(i), 1, f); fwrite(&nl, 4, 1, f); fwrite(x->name, 1, nl, f); fwrite(&x->len, 4, 1, f); fwrite(x->data, 1, x->len, f);
 	}
 	fclose(f);
 	{
@@ -310,6 +369,17 @@ static void throttle(const char *out, int max)
 	}
 }
 
+// "" if the durable file of marker m must still be there after event n, "-" if its removal had
+// started by then (gone or intact), "~" if its replacement had (another size or intact)
+static const char *gone(size_t m, size_t n)
+{
+	size_t i;
+	for (i = m + 1; i <= n; i++)
+		if (evs[i].kind == EV_M && (evs[i].name[0] == '-' || evs[i].name[0] == '~') && !strcmp(evs[i].name + 1, evs[m].name))
+			return evs[i].name[0] == '-' ? "-" : "~";
+	return "";
+}
+
 /* crash after event N: durable = writes before the last flush <= N, plus a chosen
  * subset of the volatile writes after it, in a chosen order */
 static int cmd_crash(int argc, char **argv)
@@ -322,12 +392,12 @@ static int cmd_crash(int argc, char **argv)
 	char p[4096];
 	(void)argc;
 	rseed = (unsigned)atoi(argv[7]);
-	load(img);
+	host_load(img);
 	load_events(dir);
 	dur = malloc(devsize); memcpy(dur, dev, devsize);
 	trial = malloc(devsize);
 	vol = malloc(nev * sizeof(*vol));
-	points = malloc((nev + 1) * sizeof(*points));
+	points = malloc((nev + 70) * sizeof(*points));
 	// every flush boundary (just before and after it) plus evenly spread points
 	for (i = 0; i < nev; i++)
 		if (evs[i].kind == EV_F) { if (i) points[npts++] = i - 1; points[npts++] = i; }
@@ -336,7 +406,14 @@ static int cmd_crash(int argc, char **argv)
 		for (j = 0; j < (size_t)npoints; j++) points[m++] = points[j * npts / (size_t)npoints];
 		npts = m;
 	}
-	for (i = 0; i < 64 && nev; i++) points[npts++] = (size_t)host_rand() % nev;
+	for (i = 0; i < nev && !(evs[i].kind == EV_M && !strcmp(evs[i].name, "F")); i++) ;
+	if (i < nev) {                                         // an I/O error: what counts is around and after it
+		size_t j, from = i > 60 ? i - 60 : 0;
+		npts = 0;
+		points[npts++] = i; points[npts++] = nev - 1;
+		for (j = 0; j < 4; j++) points[npts++] = from + (size_t)host_rand() % (nev - from);
+	} else
+		for (i = 0; i < 64 && nev; i++) points[npts++] = (size_t)host_rand() % nev;
 	qsort(points, npts, sizeof(*points), cmpu);
 	mkdir(out, 0755);
 	// expected contents of every durable file, once
@@ -371,21 +448,27 @@ static int cmd_crash(int argc, char **argv)
 				for (k = nvol; k > 1; k--) { size_t r = (size_t)host_rand() % k, x = vol[k - 1]; vol[k - 1] = vol[r]; vol[r] = x; }
 			for (k = 0; k < nvol; k++) {
 				struct ev *x = &evs[vol[k]];
+				unsigned o;
 				if (t == 1 || (t >= 2 && (host_rand() & 1))) continue;
-				memcpy(trial + x->off, x->data, x->len);
 				kept++;
+				if (t < 3) { memcpy(trial + x->off, x->data, x->len); continue; }
+				// from trial 3 on one write can also be torn between its pages
+				int torn = (host_rand() & 3) == 0;
+				for (o = 0; o < x->len; o += 4096)
+					if (!torn || (host_rand() & 1)) memcpy(trial + x->off + o, x->data + o, x->len - o < 4096 ? x->len - o : 4096);
 			}
 			if (t >= 2)                                   // restore issue order for the next trial
 				qsort(vol, nvol, sizeof(*vol), cmpu);
 			if (getenv("E4H_ONLY") && (size_t)atol(getenv("E4H_ONLY")) != N)
 				goto skip_save;
-			throttle(out, 48);
+			throttle(out, 16);
 			snprintf(p, sizeof(p), "%s/c%06zu_%d.img", out, N, t);
 			save(p, trial);
 			snprintf(p, sizeof(p), "%s/c%06zu_%d.mk", out, N, t);
 			mf = fopen(p, "w");
 			for (i = 0; i <= N; i++)
-				if (evs[i].kind == EV_M && evs[i].name[0] == '/') fprintf(mf, "%zu %s\n", i, evs[i].name);
+				if (evs[i].kind == EV_M && evs[i].name[0] == '/') fprintf(mf, "%zu%s %s\n", i, gone(i, N), evs[i].name);
+				else if (evs[i].kind == EV_M && evs[i].name[0] == '@') fprintf(mf, "#@ %s\n", evs[i].name + 1);
 			fprintf(mf, "# point %zu volatile %zu kept %zu\n", N, nvol, kept);
 			fclose(mf);
 			printf("%s/c%06zu_%d\n", out, N, t);
@@ -401,18 +484,57 @@ static int cmd_replay(int argc, char **argv)
 {
 	int e;
 	(void)argc;
-	quiet = getenv("E4H_VERBOSE") == NULL;
-	load(argv[2]);
+	host_quiet = getenv("E4H_VERBOSE") == NULL;
+	host_load(argv[2]);
+	if (getenv("E4H_EARLY")) host_arm();
 	e = kpi_run(1, 0, 0);
 	save(argv[2], dev);
 	return e ? 1 : 0;
 }
 
+static struct ev *hist;
+static int nhist;
+int host_history(int i, const char **name, const void **data, unsigned *len)
+{
+	if (i >= nhist) return 0;
+	*name = hist[i].name; *data = hist[i].data; *len = hist[i].len;
+	return 1;
+}
+static int cmd_verify(char **argv)
+{
+	char p[4096];
+	FILE *f;
+	size_t at, point = (size_t)atol(argv[4]);
+	unsigned nl;
+	host_quiet = getenv("E4H_VERBOSE") == NULL;
+	snprintf(p, sizeof(p), "%s/hist", argv[3]);
+	f = fopen(p, "rb");
+	if (!f) { perror(p); return 2; }
+	while (fread(&at, sizeof(at), 1, f) == 1 && at <= point) {
+		struct ev *x;
+		if (nhist % 4096 == 0) hist = realloc(hist, ((size_t)nhist + 4096) * sizeof(*hist));
+		x = &hist[nhist++];
+		if (fread(&nl, 4, 1, f) != 1) return 2;
+		x->name = calloc(1, nl + 1);
+		if (fread(x->name, 1, nl, f) != nl || fread(&x->len, 4, 1, f) != 1) return 2;
+		x->data = malloc(x->len + 1);
+		if (fread(x->data, 1, x->len, f) != x->len) return 2;
+	}
+	fclose(f);
+	host_load(argv[2]);
+	return kpi_run(4, atoi(argv[5]), 0) ? 1 : 0;
+}
+
+extern const char *kpi_names;
 int main(int argc, char **argv)
 {
+	{ extern int kpi_mapped; kpi_mapped = getenv("E4H_MAPPED") != NULL; }
+	{ extern int kpi_fault; if (getenv("E4H_FAULT")) kpi_fault = atoi(getenv("E4H_FAULT")); }
+	{ extern int kpi_loose; kpi_loose = getenv("E4H_LOOSE") != NULL; }
 	if (argc >= 4 && !strcmp(argv[1], "run")) return cmd_run(argc, argv);
 	if (argc >= 8 && !strcmp(argv[1], "crash")) return cmd_crash(argc, argv);
 	if (argc >= 3 && !strcmp(argv[1], "replay")) return cmd_replay(argc, argv);
+	if (argc >= 6 && !strcmp(argv[1], "verify")) return cmd_verify(argv);
 	fprintf(stderr, "usage: see host.c\n");
 	return 2;
 }

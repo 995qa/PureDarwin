@@ -37,6 +37,18 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
    return self;
 }
 
+-initWithString:(NSString *)string attributes:(NSDictionary *)attributes {
+   if((self=[self initWithString:string])!=nil)
+    [self setAttributes:attributes range:NSMakeRange(0,[_string length])];
+   return self;
+}
+
+-initWithAttributedString:(NSAttributedString *)other {
+   if((self=[self initWithString:@""])!=nil && other!=nil)
+    [self setAttributedString:other];
+   return self;
+}
+
 -(void)dealloc {
    [_string release];
    NSFreeRangeEntries(_rangeToAttributes);
@@ -66,7 +78,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 }
 
 static inline int replaceCharactersInRangeWithString(NSTextStorage_concrete *self,NSRange range,NSString *string){
-   int delta=[string length]-range.length;
+   NSInteger delta=[string length]-range.length;
    [self->_string replaceCharactersInRange:range withString:string];
 
 //NSRangeEntriesDump(self->_rangeToAttributes);
@@ -98,8 +110,8 @@ NSRangeEntriesVerify(self->_rangeToAttributes,[self length]);
 
 static inline void replaceCharactersInRangeWithAttributedString(NSTextStorage_concrete *self,NSRange replaced,NSAttributedString *other) {
    NSString *string=[other string];
-   unsigned location=0;
-   unsigned limit=[string length];
+   NSUInteger location=0;
+   NSUInteger limit=[string length];
    int      delta=replaceCharactersInRangeWithString(self,replaced,string);
 
    while(location<limit){

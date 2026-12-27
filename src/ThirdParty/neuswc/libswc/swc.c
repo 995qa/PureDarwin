@@ -22,6 +22,7 @@
  */
 
 #include "swc.h"
+#include "accessibility.h"
 #include "bindings.h"
 #include "compositor.h"
 #include "data_device_manager.h"
@@ -59,7 +60,10 @@
 #include "xdg_shell.h"
 #ifdef ENABLE_XWAYLAND
 #include "xserver.h"
+#include "xwayland_shell.h"
 #endif
+
+#include <fcntl.h>
 
 extern struct swc_launch swc_launch;
 extern const struct swc_bindings swc_bindings;
@@ -96,6 +100,7 @@ setup_compositor(void)
 	wl_list_insert(&swc.seat->pointer->handlers, &screens_pointer_handler.link);
 	// pointer entry no longer focuses a window, a click does (see window_clicked)
 
+	accessibility_initialize();
 	screens_update_pointer_region();
 }
 
@@ -157,6 +162,19 @@ swc_cursor_set_position(int32_t x, int32_t y)
 	return true;
 }
 
+// XNU ignores MSG_DONTWAIT when sending, which is all libwayland passes, so a client that stopped reading
+// blocked the compositor and every other application with it
+static void
+handle_client_created(struct wl_listener *listener, void *data)
+{
+	int fd = wl_client_get_fd(data);
+
+	(void)listener;
+	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+}
+
+static struct wl_listener client_created;
+
 EXPORT bool
 swc_initialize(struct wl_display *display, struct wl_event_loop *event_loop,
                const struct swc_manager *manager)
@@ -165,6 +183,10 @@ swc_initialize(struct wl_display *display, struct wl_event_loop *event_loop,
 	swc.event_loop =
 	    event_loop ? event_loop : wl_display_get_event_loop(display);
 	swc.manager = manager;
+	client_created.notify = handle_client_created;
+	wl_display_add_client_created_listener(display, &client_created);
+	// what a client that stopped reading may be owed before it is cut off, the default 4 KiB is gone in seconds
+	wl_display_set_default_max_buffer_size(display, 1 << 20);
 	const char *default_seat = "seat0";
 	wl_signal_init(&swc.event_signal);
 
@@ -295,10 +317,11 @@ swc_initialize(struct wl_display *display, struct wl_event_loop *event_loop,
 	}
 
 #ifdef ENABLE_XWAYLAND
-	if (!xserver_initialize()) {
-		ERROR("Could not initialize xwayland\n");
-		goto error16;
-	}
+	// the desktop works without X11 programs
+	if (!xserver_initialize())
+		WARNING("X11 programs will not run\n");
+	else if (!xwayland_shell_create(display))
+		WARNING("Could not create the Xwayland shell global\n");
 #endif
 
 	swc.select_manager = select_manager_create(display);
@@ -325,9 +348,6 @@ swc_initialize(struct wl_display *display, struct wl_event_loop *event_loop,
 
 error17:
 	wl_global_destroy(swc.select_manager);
-#ifdef ENABLE_XWAYLAND
-error16:
-#endif
 	wl_global_destroy(swc.snap_manager);
 error15:
 	wl_global_destroy(swc.panel_manager);

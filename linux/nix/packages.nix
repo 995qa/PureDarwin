@@ -11,7 +11,7 @@ let
     root = argonSrc;
     fileset = lib.fileset.unions (map (p: argonSrc + p) [
       "/linux/objc-compat" "/linux/iokit" "/linux/pdwifi-nm.c" "/linux/argon-session"
-      "/nix/pkgs/apple/foundation.nix" "/image.nix"
+      "/nix/pkgs/apple/foundation.nix" "/nix/version.nix"
       "/src/Frameworks/CoreFoundation" "/src/Frameworks/Foundation" "/src/Frameworks/Onyx2D"
       "/src/Frameworks/CoreGraphics" "/src/Frameworks/CoreText" "/src/Frameworks/QuartzCore"
       "/src/Frameworks/AppKit" "/src/Frameworks/WindowServer" "/src/Frameworks/ApplicationServices"
@@ -265,7 +265,7 @@ let
         r -w 16 -h 16 $u/MenuBar/Resources/$name.svg -o $d/$name.png
         r -w 32 -h 32 $u/MenuBar/Resources/$name.svg -o $d/$name@2x.png
       done
-      r -w 192 -h 192 --keep-aspect-ratio $u/MenuBar/Resources/beak.svg -o $d/beak-large.png
+      r -w 192 -h 192 --keep-aspect-ratio $u/MenuBar/Resources/logo.svg -o $d/logo-large.png
       r -w 44 -h 44 $u/MenuBar/Resources/search.svg -o $d/search-large.png
       d=$(res System/Library/CoreServices/Finder)
       for svg in $u/Finder/Resources/*.svg; do
@@ -312,8 +312,8 @@ let
         <cachedir prefix="xdg">argon-fontconfig</cachedir>
       </fontconfig>
       FC
-      # Argon's SystemVersion.plist, the version PD's image.nix gives PureDarwin and this tree's revision as the build
-      version=$(sed -n '/<key>ProductVersion<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;q}' image.nix)
+      # Argon's SystemVersion.plist, PureDarwin's macOS version from nix/version.nix and this tree's revision as the build
+      version=$(sed -n 's/^ *version = "\(.*\)";/\1/p' nix/version.nix)
       mkdir -p $out/System/Library/CoreServices
       cat > $out/System/Library/CoreServices/SystemVersion.plist <<PLIST
       <?xml version="1.0" encoding="UTF-8"?>

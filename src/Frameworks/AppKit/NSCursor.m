@@ -200,8 +200,15 @@ static NSMutableArray *_cursorStack=nil;
 }
 
 -initWithCoder:(NSCoder *)coder {
+   NSImage *image=[coder allowsKeyedCoding]?[coder decodeObjectForKey:@"NSImage"]:nil;
+
+   if(image!=nil)
+    return [self initWithImage:image hotSpot:[coder decodePointForKey:@"NSHotSpot"]];
    [self release];
-   return [NSNull null];
+   // link attributes in app nibs carry type 13, clip views 0, others have not been seen
+   if([coder allowsKeyedCoding] && [coder decodeIntegerForKey:@"NSCursorType"]==13)
+    return [[NSCursor pointingHandCursor] retain];
+   return [[NSCursor arrowCursor] retain];
 }
 
 -(void)encodeWithCoder:(NSCoder *)coder {
@@ -358,7 +365,7 @@ static NSMutableArray *_cursorStack=nil;
 }
 
 // the shapes over a window's resize edges and corners, by kWSResize* edge mask
-+(NSCursor *)_windowResizeCursorForEdges:(int)edges {
++(NSCursor *)_windowResizeCursorForEdges:(NSInteger)edges {
    static NSMutableDictionary *shared=nil;
    NSString *name;
 

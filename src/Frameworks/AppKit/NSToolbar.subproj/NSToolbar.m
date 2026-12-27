@@ -5,6 +5,7 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+#import <objc/runtime.h>
 #import <AppKit/NSToolbar.h>
 #import <AppKit/NSWindow-Private.h>
 #import <AppKit/NSToolbarItem.h>
@@ -36,6 +37,10 @@ NSString * const NSToolbarChangeAppearanceNotification = @"__NSToolbarChangeAppe
 
 @interface NSToolbarItem(private)
 -(void)_setToolbar:(NSToolbar *)toolbar;
+@end
+
+@interface NSToolbarItem(visibility)
+-(void)_setVisible:(BOOL)value;
 @end
 
 @implementation NSToolbar
@@ -105,6 +110,7 @@ NSString * const NSToolbarChangeAppearanceNotification = @"__NSToolbarChangeAppe
    [_defaultItems release];
    [_selectableItems release];
    [_identifiedItems release];
+   [_centeredItemIdentifiers release];
    _window=nil;
    [_view release];
    _palette=nil;
@@ -199,14 +205,35 @@ NSString * const NSToolbarChangeAppearanceNotification = @"__NSToolbarChangeAppe
    return _selectedItemIdentifier;
 }
 
+-(NSSet *)centeredItemIdentifiers {
+   return _centeredItemIdentifiers!=nil?_centeredItemIdentifiers:[NSSet set];
+}
+
+-(void)setCenteredItemIdentifiers:(NSSet *)identifiers {
+   if([identifiers isEqualToSet:[self centeredItemIdentifiers]])
+    return;
+   [_centeredItemIdentifiers release];
+   _centeredItemIdentifiers=[identifiers copy];
+   [_view layoutViews];
+}
+
+// the older spelling, for one item
+-(NSString *)centeredItemIdentifier {
+   return [_centeredItemIdentifiers anyObject];
+}
+
+-(void)setCenteredItemIdentifier:(NSString *)identifier {
+   [self setCenteredItemIdentifiers:identifier!=nil?[NSSet setWithObject:identifier]:[NSSet set]];
+}
+
 -(NSArray *)itemIdentifiers {
    return [_items valueForKey:@"itemIdentifier"];
 }
 
 -(NSDictionary *)configurationDictionary {
     NSDictionary *dictionary = [NSDictionary dictionaryWithObjectsAndKeys:
-        [NSNumber numberWithInt:_displayMode], @"displayMode",
-        [NSNumber numberWithInt:_sizeMode], @"sizeMode",
+        [NSNumber numberWithInteger:_displayMode], @"displayMode",
+        [NSNumber numberWithInteger:_sizeMode], @"sizeMode",
         [NSNumber numberWithBool:_visible], @"isVisible",
         [NSNumber numberWithBool:_autosavesConfiguration], @"autosavesConfiguration",
         [self itemIdentifiers], @"itemIdentifiers",
@@ -277,6 +304,7 @@ static BOOL isStandardItemIdentifier(NSString *identifier){
 }
 
 -(void)_removeItemAtIndex:(NSInteger)index {
+   [[_items objectAtIndex:index] _setVisible:NO];
    NSToolbarItem *item=[[[_items objectAtIndex:index] retain] autorelease];
 
    [_items removeObjectAtIndex:index];
@@ -317,7 +345,7 @@ static BOOL isStandardItemIdentifier(NSString *identifier){
    [self _removeItemAtIndex:index];
 }
 
--(void)insertItemWithItemIdentifier:(NSString *)identifier atIndex:(int)index {
+-(void)insertItemWithItemIdentifier:(NSString *)identifier atIndex:(NSInteger)index {
    NSToolbarItem *item=[self _itemForItemIdentifier:identifier willBeInsertedIntoToolbar:YES];
     
    [self _insertItem:item atIndex:index];
@@ -326,7 +354,7 @@ static BOOL isStandardItemIdentifier(NSString *identifier){
     [self saveConfiguration];
 }
 
--(void)removeItemAtIndex:(int)index {
+-(void)removeItemAtIndex:(NSInteger)index {
    [self _removeItemAtIndex:index];
 
    if([self autosavesConfiguration])
@@ -476,6 +504,17 @@ static BOOL isStandardItemIdentifier(NSString *identifier){
    _allowsUserCustomization=flag;
 }
 
+// kept for the app to read back, no menu here offers the user another display mode
+-(BOOL)allowsDisplayModeCustomization {
+   NSNumber *allows=objc_getAssociatedObject(self,@selector(allowsDisplayModeCustomization));
+
+   return allows==nil || [allows boolValue];
+}
+
+-(void)setAllowsDisplayModeCustomization:(BOOL)flag {
+   objc_setAssociatedObject(self,@selector(allowsDisplayModeCustomization),[NSNumber numberWithBool:flag],OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 -(void)setSelectedItemIdentifier:(NSString *)identifier {
    identifier=[identifier copy];
    [_selectedItemIdentifier release];
@@ -506,7 +545,7 @@ static BOOL isStandardItemIdentifier(NSString *identifier){
    return _palette != nil;
 }
  
--(void)sheetDidEnd:(NSWindow *)sheet returnCode:(int)returnCode contextInfo:(void *)contextInfo {
+-(void)sheetDidEnd:(NSWindow *)sheet returnCode:(NSInteger)returnCode contextInfo:(void *)contextInfo {
     [_palette orderOut:nil];
     [_palette release];
     _palette = nil;

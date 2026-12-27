@@ -72,6 +72,7 @@ let
   };
 
   postUnpack = ''
+    cp ${../../../src/Tools/mslc/mtlcompilerd.h} "$sourceRoot/objc/shim/mtlcompilerd.h"
     cp -r ${darlingMetal} $sourceRoot/darling-metal
     chmod -R u+w $sourceRoot/darling-metal
     (cd $sourceRoot/darling-metal && patch -p1 < ${./darling-metal-pd.patch}) && (cd $sourceRoot/darling-metal && patch -p1 < ${./darling-metal-function-name.patch})
@@ -103,7 +104,7 @@ let
       -Wl,-platform_version,macos,26.5,26.5 \
       -L${libSystem}/usr/lib -L${libcxxDylib}/usr/lib -L${libcxxabiDylib}/usr/lib -L${llvm}/usr/lib \
       -L${vulkanLoader}/usr/lib -F${iokit}/System/Library/Frameworks -L${corefoundation}/usr/lib -L${libobjc}/usr/lib \
-      -L${foundation}/usr/lib -L${glfw}/usr/local/lib -L${mesa}/usr/lib -L${spirvCross}/usr/lib"
+      -L${foundation}/usr/lib -L${glfw}/usr/lib -L${mesa}/usr/lib -L${spirvCross}/usr/lib"
 
     ${lib.optionalString (!withAppKit) ''
     objs=""
@@ -118,9 +119,9 @@ let
     for o in $objs; do [ -f $o ] || { echo "compile failed: $o"; exit 1; }; done
 
     # indium-pd first: its C++ statics have to exist before Metal.mm's constructor runs Indium::init
-    $CXX $LINK -dynamiclib -install_name ${fw}/Metal.framework/Versions/A/Metal \
+    $CXX $LINK -dynamiclib -compatibility_version 1 -current_version 1 -install_name ${fw}/Metal.framework/Versions/A/Metal \
       -Wl,-force_load,${metalPd}/lib/libmetal-pd.a $objs \
-      -lspirv-cross-c-shared -lglfw -lLLVM-21 -lvulkan -framework IOKit -lFoundation -lCoreFoundation -lobjc -lc++ -lc++abi -lSystem -o Metal
+      -lspirv-cross-c-shared -lglfw -lLLVMDrivers -lvulkan -framework IOKit -lFoundation -lCoreFoundation -lobjc -lc++ -lc++abi -lSystem -o Metal
     ''}
     ${lib.optionalString withAppKit ''
     # the Metal that core built, linked by MetalKit and the samples
@@ -130,7 +131,7 @@ let
     # the MTKTextureLoader takes images through CoreGraphics' CGImageSource (Onyx2D) and reads KTX directly
     $CXX $OBJCXX $APPKIT -c $O/MTKTextureLoader.mm -o MTKTextureLoader.o
     $CXX $OBJCXX $APPKIT -c $O/MTKModel.mm -o MTKModel.o
-    $CXX $LINK $APPKITLIBS -dynamiclib -install_name ${fw}/MetalKit.framework/Versions/A/MetalKit PDMetalKit.o MTKTextureLoader.o \
+    $CXX $LINK $APPKITLIBS -dynamiclib -compatibility_version 1 -current_version 1 -install_name ${fw}/MetalKit.framework/Versions/A/MetalKit PDMetalKit.o MTKTextureLoader.o \
       MTKModel.o Metal -F${appFrameworks}/System/Library/Frameworks -framework ModelIO \
       -lglfw -lFoundation -lCoreFoundation -lobjc -lc++ -lc++abi -lSystem -o MetalKit
 
@@ -153,6 +154,21 @@ let
     # Metal textures over IOSurfaces shared between processes, and offscreen CAMetalLayer drawables
     $CC $OBJC $APPKIT -c $O/samples/iosurface/main.m -o metal-iosurface.o
     $CC $LINK $APPKITLIBS metal-iosurface.o MetalKit Metal -lFoundation -lCoreFoundation -lobjc -lSystem -o metal-iosurface-test
+    # a drawable is shown after the work that draws it, however the app presents it
+    $CC $OBJC $APPKIT -c $O/samples/present/main.m -o metal-present.o
+    $CC $LINK $APPKITLIBS metal-present.o MetalKit Metal -lFoundation -lCoreFoundation -lobjc -lSystem -o metal-present-test
+    # sample counts the CPU, a blit and a kernel read back
+    $CC $OBJC $APPKIT -c $O/samples/visibility/main.m -o metal-visibility.o
+    $CC $LINK $APPKITLIBS metal-visibility.o MetalKit Metal -lFoundation -lCoreFoundation -lobjc -lSystem -o metal-visibility-test
+    # pipelines without a fragment function, depth compare sampling, clip distances
+    $CC $OBJC $APPKIT -c $O/samples/depth/main.m -o metal-depth.o
+    $CC $LINK $APPKITLIBS metal-depth.o MetalKit Metal -lFoundation -lCoreFoundation -lobjc -lSystem -o metal-depth-test
+    # uploads beyond the map budget
+    $CC $OBJC $APPKIT -c $O/samples/upload/main.m -o metal-upload.o
+    $CC $LINK $APPKITLIBS metal-upload.o MetalKit Metal -lFoundation -lCoreFoundation -lobjc -lSystem -o metal-upload-test
+    # the run-time compiler, a case for each kind of source that failed before
+    $CC $OBJC $APPKIT -c $O/samples/mslc/main.m -o metal-mslc.o
+    $CC $LINK $APPKITLIBS metal-mslc.o MetalKit Metal -lFoundation -lCoreFoundation -lobjc -lSystem -o metal-mslc-test
 
     # metal-cpp: PD CF's CF_ENUM spelling trips C++'s elaborated-enum check, and its weak_import constants
     # that PD's Metal and Foundation lack are left to dynamic lookup (metal-cpp checks their addresses)
@@ -286,6 +302,18 @@ typedef void (^MTLSharedEventNotificationBlock)(id<MTLSharedEvent> event, uint64
 @property (nullable, copy, atomic) NSString *label;
 @end
 
+// one argument of an argument buffer, for a layout made without a shader function. access is an MTLArgumentAccess and
+// textureType an MTLTextureType, a constant takes dataType's size
+@interface MTLArgumentDescriptor : NSObject <NSCopying>
++ (MTLArgumentDescriptor *)argumentDescriptor;
+@property (nonatomic) NSUInteger dataType;
+@property (nonatomic) NSUInteger index;
+@property (nonatomic) NSUInteger arrayLength;
+@property (nonatomic) NSUInteger access;
+@property (nonatomic) NSUInteger textureType;
+@property (nonatomic) NSUInteger constantBlockAlignment;
+@end
+
 @protocol MTLArgumentEncoder <NSObject>
 @property (readonly) id<MTLDevice> device;
 @property (nullable, copy, atomic) NSString *label;
@@ -297,6 +325,10 @@ typedef void (^MTLSharedEventNotificationBlock)(id<MTLSharedEvent> event, uint64
 - (void)setTexture:(nullable id<MTLTexture>)texture atIndex:(NSUInteger)index;
 - (void)setSamplerState:(nullable id<MTLSamplerState>)sampler atIndex:(NSUInteger)index;
 - (void *)constantDataAtIndex:(NSUInteger)index;
+- (void)setBuffers:(const id<MTLBuffer> _Nullable [_Nonnull])buffers offsets:(const NSUInteger [_Nonnull])offsets withRange:(NSRange)range;
+- (void)setTextures:(const id<MTLTexture> _Nullable [_Nonnull])textures withRange:(NSRange)range;
+- (void)setSamplerStates:(const id<MTLSamplerState> _Nullable [_Nonnull])samplers withRange:(NSRange)range;
+- (nullable id<MTLArgumentEncoder>)newArgumentEncoderForBufferAtIndex:(NSUInteger)index;
 @end
 
 typedef NS_ENUM(NSInteger, MTLCaptureDestination) {
@@ -473,12 +505,14 @@ MTLTYPES
     sed -i 's|#import <Metal/MTLDefines.h>|#import <Metal/MTLDefines.h>\n#import <Metal/MTLPDTypes.h>|' $out${fw}/Metal.framework/Versions/A/Headers/MTLDevice.h
     sed -i 's|#import <Metal/MTLDefines.h>|#import <Metal/MTLDefines.h>\n#import <Metal/MTLPDTypes.h>|' $out${fw}/Metal.framework/Versions/A/Headers/MTLCommandBuffer.h
     sed -i 's|#import <Metal/MTLDefines.h>|#import <Metal/MTLDefines.h>\n#import <Metal/MTLPDTypes.h>|' $out${fw}/Metal.framework/Versions/A/Headers/MTLCommandQueue.h
-    sed -i 's|// TODO: other methods and properties|@property (readonly, getter=isLowPower) BOOL lowPower;\n@property (readonly, getter=isHeadless) BOOL headless;\n@property (readonly, getter=isRemovable) BOOL removable;\n@property (readonly) BOOL hasUnifiedMemory;\n@property (readonly) uint64_t registryID;\n@property (readonly) NSUInteger maxBufferLength;\n@property (readonly) MTLDeviceLocation location;\n- (nullable id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)descriptor error:(NSError **)error;\n@property (readonly) MTLReadWriteTextureTier readWriteTextureSupport;\n@property (readonly, getter=isDepth24Stencil8PixelFormatSupported) BOOL depth24Stencil8PixelFormatSupported;\n- (BOOL)supportsTextureSampleCount:(NSUInteger)sampleCount;\n- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format;\n- (nullable id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor iosurface:(struct __IOSurface *)iosurface plane:(NSUInteger)plane;\n- (nullable id<MTLEvent>)newEvent;\n- (nullable id<MTLSharedEvent>)newSharedEvent;\n- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor completionHandler:(MTLNewRenderPipelineStateCompletionHandler)completionHandler;|' $out${fw}/Metal.framework/Versions/A/Headers/MTLDevice.h
+    sed -i 's|// TODO: other methods and properties|@property (readonly, getter=isLowPower) BOOL lowPower;\n@property (readonly, getter=isHeadless) BOOL headless;\n@property (readonly, getter=isRemovable) BOOL removable;\n@property (readonly) BOOL hasUnifiedMemory;\n@property (readonly) uint64_t registryID;\n@property (readonly) NSUInteger maxBufferLength;\n@property (readonly) MTLDeviceLocation location;\n- (nullable id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)descriptor error:(NSError **)error;\n@property (readonly) MTLReadWriteTextureTier readWriteTextureSupport;\n@property (readonly, getter=isDepth24Stencil8PixelFormatSupported) BOOL depth24Stencil8PixelFormatSupported;\n- (BOOL)supportsTextureSampleCount:(NSUInteger)sampleCount;\n- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format;\n- (nullable id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor iosurface:(struct __IOSurface *)iosurface plane:(NSUInteger)plane;\n- (nullable id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray<MTLArgumentDescriptor *> *)arguments;\n- (nullable id<MTLEvent>)newEvent;\n- (nullable id<MTLSharedEvent>)newSharedEvent;\n- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor completionHandler:(MTLNewRenderPipelineStateCompletionHandler)completionHandler;|' $out${fw}/Metal.framework/Versions/A/Headers/MTLDevice.h
     sed -i 's|@end|@property (readonly, nullable) struct __IOSurface *iosurface;\n@property (readonly) NSUInteger iosurfacePlane;\n@property (readonly, nullable) id<MTLTexture> parentTexture;\n@property (readonly) NSUInteger parentRelativeLevel;\n@property (readonly) NSUInteger parentRelativeSlice;\n@end|' $out${fw}/Metal.framework/Versions/A/Headers/MTLTexture.h
     sed -i 's|NS_ENUM(NSUInteger, MTLColorWriteMask)|NS_OPTIONS(NSUInteger, MTLColorWriteMask)|' $out${fw}/Metal.framework/Versions/A/Headers/MTLRenderPipeline.h
     sed -i 's|// TODO: other methods|- (void)enqueue; - (void)addScheduledHandler:(void (^)(id<MTLCommandBuffer>))block;\n- (void)pushDebugGroup:(NSString *)string;\n- (void)popDebugGroup;\n- (void)encodeSignalEvent:(id<MTLEvent>)event value:(uint64_t)value;\n- (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value;\n@property (readonly) CFTimeInterval GPUStartTime;\n@property (readonly) CFTimeInterval GPUEndTime;|' $out${fw}/Metal.framework/Versions/A/Headers/MTLCommandBuffer.h
+    sed -i -e 's|#import <Metal/MTLDefines.h>|#import <Metal/MTLDefines.h>\n#import <Metal/MTLPDTypes.h>|' -e 's|^- (void)dispatchThreadsPerTile: .*|&\n- (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset;|' $out${fw}/Metal.framework/Versions/A/Headers/MTLRenderCommandEncoder.h
     sed -i 's|@end|- (void)pushDebugGroup:(NSString *)string;\n- (void)popDebugGroup;\n- (void)insertDebugSignpost:(NSString *)string;\n@end|' $out${fw}/Metal.framework/Versions/A/Headers/MTLCommandEncoder.h
     sed -i 's|@end|- (nullable id<MTLCommandBuffer>)commandBufferWithDescriptor:(MTLCommandBufferDescriptor *)descriptor;\n@end|' $out${fw}/Metal.framework/Versions/A/Headers/MTLCommandQueue.h
+    sed -i 's|MTLDataTypeStruct = 1,|MTLDataTypeStruct = 1,\n\tMTLDataTypeTexture = 58,\n\tMTLDataTypeSampler = 59,\n\tMTLDataTypePointer = 60,|' $out${fw}/Metal.framework/Versions/A/Headers/MTLFunctionConstantValues.h
     ln -s Versions/Current/Headers $out${fw}/Metal.framework/Headers
     # the headers apps build against (metal-apple-samples): Metal, MetalKit, simd and ModelIO, CAMetalLayer
     # is QuartzCore's
@@ -507,6 +541,11 @@ MTLTYPES
     install -Dm644 triangle-default.metallib $B/Resources/default.metallib
     mkdir -p $out/usr/local/bin
     install -Dm755 metal-iosurface-test $out/usr/local/bin/metal-iosurface-test
+    install -Dm755 metal-present-test $out/usr/local/bin/metal-present-test
+    install -Dm755 metal-visibility-test $out/usr/local/bin/metal-visibility-test
+    install -Dm755 metal-depth-test $out/usr/local/bin/metal-depth-test
+    install -Dm755 metal-upload-test $out/usr/local/bin/metal-upload-test
+    install -Dm755 metal-mslc-test $out/usr/local/bin/metal-mslc-test
     cat > $out/usr/local/bin/metal-objc-triangle <<'EOF'
     #!/bin/sh
     # apple's AAPLRenderer triangle through PD's ObjC Metal, on the GPU there is (airjitd picks the Vulkan driver), Wayland when WAYLAND_DISPLAY is set
@@ -549,7 +588,7 @@ MTLTYPES
     license = with licenses; [ mpl20 mit bsd0 asl20 ];
     platforms = platforms.unix;
   };
-  passthru = lib.optionalAttrs withAppKit { inherit core; };
+  passthru = lib.optionalAttrs withAppKit { inherit core; appkitFrameworks = [ "MetalKit" ]; };
   };
   core = build false;
 in

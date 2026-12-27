@@ -282,6 +282,19 @@ gop_on_device(IOPCIDevice *pci, uint64_t phys, uint64_t size)
     return false;
 }
 
+static bool
+drm_on_device(IOService *fb, IOService *gpu)
+{
+    if (gpu == NULL || strncmp(fb->getMetaClass()->getClassName(), "PDDRMFramebuffer", 16) != 0)
+        return false;
+
+    // PDDRMnvidia attaches through PDNVGPU, between the DRM driver and its PCI device.
+    IOService *provider = fb->getProvider();
+    while (provider != NULL && !OSDynamicCast(IOPCIDevice, provider))
+        provider = provider->getProvider();
+    return provider == gpu;
+}
+
 IOService *
 IOGOPFramebuffer::probe(IOService *provider, SInt32 *score)
 {
@@ -362,6 +375,11 @@ gop_drm_driver(IOPCIDevice *pci)
         PE_parse_boot_argn("pdnouveau", &on, sizeof(on));
         if (!on)
             return NULL;
+        // PDDRMnouveau leaves Turing and later alone unless pdnouveau=2, except the GTX 16 cards
+        uint16_t id = pci->configRead16(kIOPCIConfigDeviceID);
+        bool gtx16 = (id & 0xff80) == 0x1f80 || (id & 0xff80) == 0x2180;
+        if (on < 2 && id >= 0x1e00 && !gtx16)
+            return NULL;
         boot0 = nvidia_boot0(pci);
         if (!nouveau_supports(boot0, &chipset)) {
             IOLog("IOGOPFramebuffer: nvidia gpu %04x:%04x (boot0 0x%08x, chipset 0x%x) is not one nouveau "
@@ -390,19 +408,25 @@ IOGOPFramebuffer::waitForDrm(IOService *provider)
 {
     IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
 
-    if (pci == NULL || (drmName = gop_drm_driver(pci)) == NULL)
+    if (pci == NULL)
         return;
 
-    drmWaiting = true;
-    drmTimeout = thread_call_allocate(drmTimedOut, this);
-    if (drmTimeout != NULL) {
-        uint64_t deadline;
-        retain();
-        clock_interval_to_deadline(15, kSecondScale, &deadline);
-        thread_call_enter_delayed(drmTimeout, deadline);
+    drmName = gop_drm_driver(pci);
+    if (drmName != NULL) {
+        drmWaiting = true;
+        drmTimeout = thread_call_allocate(drmTimedOut, this);
+        if (drmTimeout != NULL) {
+            uint64_t deadline;
+            retain();
+            clock_interval_to_deadline(15, kSecondScale, &deadline);
+            thread_call_enter_delayed(drmTimeout, deadline);
+        }
+        IOLog("IOGOPFramebuffer: %04x:%04x, keeping the firmware framebuffer until %s lights a display\n",
+              pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID), drmName);
+    } else if (pci->configRead16(kIOPCIConfigVendorID) != 0x10de) {
+        return;
     }
-    IOLog("IOGOPFramebuffer: %04x:%04x, keeping the firmware framebuffer until %s lights a display\n",
-          pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID), drmName);
+    // A native NVIDIA framebuffer can publish from the aux KC even with nouveau disabled.
     OSDictionary *match = serviceMatching("IOFramebuffer");
     if (match != NULL) {
         drmNotifier = addMatchingNotification(gIOPublishNotification, match, drmPublished, this, NULL);
@@ -410,26 +434,47 @@ IOGOPFramebuffer::waitForDrm(IOService *provider)
     }
 }
 
+// neither the console nor /dev/fb0 writes to the firmware framebuffer from here on
+void
+IOGOPFramebuffer::stopDrawing()
+{
+    fb0_unpublish();
+    vc_progress_set(FALSE, 0);
+    getPlatform()->setConsoleInfo(NULL, kPEDisableScreen);
+}
+
+IOReturn
+IOGOPFramebuffer::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2, void *p3, void *p4)
+{
+    if (name == NULL || !name->isEqualTo("PDGOPStopDrawing"))
+        return super::callPlatformFunction(name, wait, p1, p2, p3, p4);
+    if (!drmHandedOver) {
+        IOLog("IOGOPFramebuffer: the gpu driver starts, the screen stays as it is until a display is lit\n");
+        stopDrawing();
+        // shutdown must not bring the console back to memory the driver has remapped
+        drmHandedOver = true;
+    }
+    return kIOReturnSuccess;
+}
+
 // each drm kext's PDDRMFramebuffer<driver> registers only after its first modeset, so this is the handover point
 bool
 IOGOPFramebuffer::drmPublished(void *target, void *, IOService *fb, IONotifier *)
 {
     IOGOPFramebuffer *self = (IOGOPFramebuffer *)target;
-    IOService *driver = fb->getProvider();
+    bool nativeNvidia = fb->metaCast("PDDRMFramebufferNVIDIA") != NULL;
 
-    if (strncmp(fb->getMetaClass()->getClassName(), "PDDRMFramebuffer", 16) != 0)
-        return true;
-    if (driver == NULL || driver->getProvider() != self->getProvider() || !self->drmWaiting)
+    // Nouveau can already have stopped drawing while this notification is still pending.
+    if ((!self->drmWaiting && (!nativeNvidia || self->drmHandedOver)) ||
+        !drm_on_device(fb, self->getProvider()))
         return true;
     self->drmWaiting = false;
     self->drmHandedOver = true;
     if (self->drmTimeout != NULL && thread_call_cancel(self->drmTimeout))
         self->release();
-    IOLog("IOGOPFramebuffer: %s lit a display, handing the gpu over\n", self->drmName);
-    fb0_unpublish();
-    // the console still draws into the firmware framebuffer, which is vram the drm driver now owns
-    vc_progress_set(FALSE, 0);
-    self->getPlatform()->setConsoleInfo(NULL, kPEDisableScreen);
+    IOLog("IOGOPFramebuffer: %s lit a display, handing the gpu over\n",
+          nativeNvidia ? "nvidia" : self->drmName);
+    self->stopDrawing();
     return true;
 }
 
@@ -1063,6 +1108,9 @@ IOReturn
 IOGOPFramebuffer::newUserClient(task_t owningTask, void *security_id, UInt32 type,
     IOUserClient **clientH)
 {
+    if (drmHandedOver)
+        return kIOReturnNotPermitted;
+
     if (type == kGOPPresenterType) {
         if (!scaledActive())
             return kIOReturnUnsupported;
@@ -1088,11 +1136,8 @@ IOGOPFramebuffer::newUserClient(task_t owningTask, void *security_id, UInt32 typ
     if (it != NULL) {
         IOService *drm;
         // each drm kext names its framebuffer PDDRMFramebuffer or PDDRMFramebuffer<driver>
-        while (!replaced && (drm = OSDynamicCast(IOService, it->getNextObject())) != NULL) {
-            IOService *driver = drm->getProvider();
-            replaced = strncmp(drm->getMetaClass()->getClassName(), "PDDRMFramebuffer", 16) == 0 &&
-                gpu != NULL && driver != NULL && driver->getProvider() == gpu;
-        }
+        while (!replaced && (drm = OSDynamicCast(IOService, it->getNextObject())) != NULL)
+            replaced = drm_on_device(drm, gpu);
         it->release();
     }
     if (replaced) {

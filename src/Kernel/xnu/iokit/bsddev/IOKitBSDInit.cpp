@@ -675,6 +675,84 @@ do_reboot:
 	return true;
 }
 
+/*
+ * The root volume did not show up: print the uuid it was looked for by and the volumes there are.
+ * A uuid is the partition's, "filesystem" the one inside it, as Ext4FileSystemDriver found it.
+ */
+static void
+IOLogMissingRoot( OSDictionary * rootMatching )
+{
+	OSDictionary * props;
+	OSObject *     prop;
+	OSString *     string;
+	OSDictionary * matching;
+	OSIterator *   iter;
+	OSObject *     next;
+	unsigned int   count = 0;
+	bool           ventoy = false;
+
+	// the loader's root-matching names the partition, a boot-uuid resource is for the filesystem drivers
+	prop = IOService::getResourceService()->copyProperty( "boot-uuid" );
+	string = OSDynamicCast( OSString, prop );
+	props = OSDynamicCast( OSDictionary, rootMatching->getObject( gIOPropertyMatchKey ));
+	if (!string && props) {
+		string = OSDynamicCast( OSString, props->getObject( "UUID" ));
+	}
+	if (string) {
+		IOLog( "No volume has the boot uuid %s\n", string->getCStringNoCopy());
+	}
+	OSSafeReleaseNULL(prop);
+
+	matching = IOService::serviceMatching( "IOMedia" );
+	iter = matching ? IOService::getMatchingServices( matching ) : NULL;
+	OSSafeReleaseNULL(matching);
+	IOLog( "Volumes found:\n" );
+	while (iter && (next = iter->getNextObject())) {
+		IOService * media = OSDynamicCast( IOService, next );
+
+		if (!media || media->getProperty( "Leaf" ) != kOSBooleanTrue) {
+			continue;
+		}
+		OSObject * bsd     = media->copyProperty( kIOBSDNameKey );
+		OSObject * size    = media->copyProperty( "Size" );
+		OSObject * uuid    = media->copyProperty( "UUID" );
+		OSObject * fsUUID  = media->copyProperty( "Filesystem UUID" );
+		OSObject * hint    = media->copyProperty( "Content Hint" );
+		OSObject * partID  = media->copyProperty( "Partition ID" );
+		OSString * hintStr = OSDynamicCast( OSString, hint );
+		OSNumber * partNum = OSDynamicCast( OSNumber, partID );
+		OSString * bsdStr  = OSDynamicCast( OSString, bsd );
+		OSString * uuidStr = OSDynamicCast( OSString, uuid );
+		OSString * fsStr   = OSDynamicCast( OSString, fsUUID );
+		OSNumber * sizeNum = OSDynamicCast( OSNumber, size );
+
+		IOLog( "  %s \"%s\" %llu MB, uuid %s%s%s\n", bsdStr ? bsdStr->getCStringNoCopy() : "(no disk name)",
+		    media->getName(), sizeNum ? sizeNum->unsigned64BitValue() >> 20 : 0,
+		    uuidStr ? uuidStr->getCStringNoCopy() : "none",
+		    fsStr ? ", filesystem " : "", fsStr ? fsStr->getCStringNoCopy() : "" );
+		count++;
+		// Ventoy keeps its own files in a 32 MB second partition, type 0xEF on MBR and named VTOYEFI on GPT
+		if (partNum && partNum->unsigned32BitValue() == 2 && sizeNum && sizeNum->unsigned64BitValue() == (32ULL << 20) &&
+		    ((hintStr && hintStr->isEqualTo( "0xEF" )) || !strcmp( media->getName(), "VTOYEFI" ))) {
+			ventoy = true;
+		}
+		OSSafeReleaseNULL(hint);
+		OSSafeReleaseNULL(partID);
+		OSSafeReleaseNULL(bsd);
+		OSSafeReleaseNULL(size);
+		OSSafeReleaseNULL(uuid);
+		OSSafeReleaseNULL(fsUUID);
+	}
+	OSSafeReleaseNULL(iter);
+	if (count == 0) {
+		IOLog( "  none, no driver found a disk\n" );
+	}
+	// the firmware sees the image Ventoy started, our disk drivers only see the stick it is a file on
+	if (ventoy) {
+		IOLog( "This looks like a Ventoy stick. PureDarwin can't start from Ventoy, write the image directly to the stick.\n" );
+	}
+}
+
 kern_return_t
 IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
     dev_t * root, u_int32_t * oflags )
@@ -926,6 +1004,7 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 
 			if (!debugInfoPrintedOnce) {
 				debugInfoPrintedOnce = true;
+				IOLogMissingRoot( matching );
 				if (gIOKitDebug & kIOLogDTree) {
 					IOLog("\nDT plane:\n");
 					IOPrintPlane( gIODTPlane );

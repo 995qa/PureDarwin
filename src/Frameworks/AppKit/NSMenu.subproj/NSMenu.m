@@ -80,6 +80,11 @@ static NSMutableArray *__NSMenuPopUpWindows = nil;
    [menuView setMenu:self];
    [menuView sizeToFit];
 
+   NSRect visible=[[NSScreen mainScreen] visibleFrame];
+
+   // the shadow margin may hang over the edges
+   [menuView _pdLimitHeight:NSHeight(visible)+32];
+
    NSPoint screenPoint=location;
 
    if(view!=nil){
@@ -106,12 +111,13 @@ static NSMutableArray *__NSMenuPopUpWindows = nil;
     frame.origin.y=screenPoint.y-itemMid;
    }
 
-   NSRect visible=[[NSScreen mainScreen] visibleFrame];
-
    if(NSMaxY(frame)-16>NSMaxY(visible))
     frame.origin.y=NSMaxY(visible)-frame.size.height+16;
    if(NSMinY(frame)+16<NSMinY(visible))
     frame.origin.y=NSMinY(visible)-16;
+   // one that scrolls fills the screen's height, its item still opens at the location
+   if(itemIndex!=NSNotFound)
+    [menuView _pdScrollItem:itemIndex toMiddle:NSMaxY(frame)-screenPoint.y];
    // past the right edge it opens to the left of the location instead, as macOS does
    if(NSMaxX(frame)-16>NSMaxX(visible))
     frame.origin.x=MAX(NSMinX(visible),screenPoint.x-(frame.size.width-32))-16;
@@ -139,6 +145,9 @@ static NSMutableArray *__NSMenuPopUpWindows = nil;
    NSMenuItem *chosen=nil;
 
    [menuView retain];
+   // the current value of a pop-up opened with a key is where its arrow keys start
+   if([start type]==NSKeyDown && itemIndex!=NSNotFound)
+    [menuView setHighlightedItemIndex:itemIndex];
    if(start!=nil)
     chosen=[menuView _trackFromEvent:start];
    [window orderOut:nil];
@@ -266,7 +275,7 @@ static BOOL menuBarVisible=YES;
    return _title;
 }
 
--(int)numberOfItems {
+-(NSInteger)numberOfItems {
    return [_itemArray count];
 }
 
@@ -286,12 +295,12 @@ static BOOL menuBarVisible=YES;
    return _autoenablesItems;
 }
 
--(NSMenuItem *)itemAtIndex:(int)index {
+-(NSMenuItem *)itemAtIndex:(NSInteger)index {
    return [_itemArray objectAtIndex:index];
 }
 
--(NSMenuItem *)itemWithTag:(int)tag {
-    int i,count=[_itemArray count];
+-(NSMenuItem *)itemWithTag:(NSInteger)tag {
+    NSInteger i,count=[_itemArray count];
 
     for(i=0;i<count;i++){
         NSMenuItem *item=[_itemArray objectAtIndex:i];
@@ -304,7 +313,7 @@ static BOOL menuBarVisible=YES;
 }
 
 -(NSMenuItem *)itemWithTitle:(NSString *)title {
-   int i,count=[_itemArray count];
+   NSInteger i,count=[_itemArray count];
 
    for(i=0;i<count;i++){
     NSMenuItem *item=[_itemArray objectAtIndex:i];
@@ -316,12 +325,12 @@ static BOOL menuBarVisible=YES;
    return nil;
 }
 
--(int)indexOfItem:(NSMenuItem *)item {
+-(NSInteger)indexOfItem:(NSMenuItem *)item {
     return [_itemArray indexOfObjectIdenticalTo:item];
 }
 
--(int)indexOfItemWithTag:(int)tag {
-    int i,count=[_itemArray count];
+-(NSInteger)indexOfItemWithTag:(NSInteger)tag {
+    NSInteger i,count=[_itemArray count];
 
     for (i=0; i<count; ++i)
         if ([[_itemArray objectAtIndex:i] tag] == tag)
@@ -330,8 +339,8 @@ static BOOL menuBarVisible=YES;
     return -1;
 }
 
--(int)indexOfItemWithTitle:(NSString *)title {
-    int i,count=[_itemArray count];
+-(NSInteger)indexOfItemWithTitle:(NSString *)title {
+    NSInteger i,count=[_itemArray count];
 
     for (i=0;i<count;i++)
         if ([[[_itemArray objectAtIndex:i] title] isEqualToString:title])
@@ -340,8 +349,8 @@ static BOOL menuBarVisible=YES;
     return -1;
 }
 
--(int)indexOfItemWithRepresentedObject:object {
-   int i,count=[_itemArray count];
+-(NSInteger)indexOfItemWithRepresentedObject:object {
+   NSInteger i,count=[_itemArray count];
    
    for(i=0;i<count;i++)
     if([[(NSMenuItem *)[_itemArray objectAtIndex:i] representedObject] isEqual:object])
@@ -351,8 +360,8 @@ static BOOL menuBarVisible=YES;
 }
 
 // needed this for NSApplication windowsMenu stuff, so i did 'em all..
--(int)indexOfItemWithTarget:(id)target andAction:(SEL)action {
-    int i,count=[_itemArray count];
+-(NSInteger)indexOfItemWithTarget:(id)target andAction:(SEL)action {
+    NSInteger i,count=[_itemArray count];
 
     for (i=0; i<count; ++i) {
         NSMenuItem *item = [_itemArray objectAtIndex:i];
@@ -368,8 +377,8 @@ static BOOL menuBarVisible=YES;
     return -1;
 }
 
--(int)indexOfItemWithSubmenu:(NSMenu *)submenu {
-    int i, count=[_itemArray count];
+-(NSInteger)indexOfItemWithSubmenu:(NSMenu *)submenu {
+    NSInteger i, count=[_itemArray count];
 
     for (i = 0; i < count; ++i) 
         if ([[_itemArray objectAtIndex:i] submenu] == submenu)
@@ -411,20 +420,22 @@ static BOOL menuBarVisible=YES;
 }
 
 -(void)removeItem:(NSMenuItem *)item {
+   // a caller that got the item from this menu may put it back without a retain of its own, as PPSSPP does
+   [[item retain] autorelease];
    [item performSelector:@selector(_setMenu:) withObject:nil];
    [_itemArray removeObjectIdenticalTo:item];
 }
 
--(void)removeItemAtIndex:(int)index {
+-(void)removeItemAtIndex:(NSInteger)index {
    [self removeItem:[_itemArray objectAtIndex:index]];
 }
 
--(void)insertItem:(NSMenuItem *)item atIndex:(int)index {
+-(void)insertItem:(NSMenuItem *)item atIndex:(NSInteger)index {
    [item performSelector:@selector(_setMenu:) withObject:self];
    [_itemArray insertObject:item atIndex:index];
 }
 
--(NSMenuItem *)insertItemWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)keyEquivalent atIndex:(int)index {
+-(NSMenuItem *)insertItemWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)keyEquivalent atIndex:(NSInteger)index {
    NSMenuItem *item=[[[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:keyEquivalent] autorelease];
 
    [self insertItem:item atIndex:index];
@@ -484,7 +495,7 @@ static NSMutableArray *pdMenusUpdating;
         [pdMenusUpdating removeObjectIdenticalTo:self];
     }
 
-    int i,count=[_itemArray count];
+    NSInteger i,count=[_itemArray count];
     
     for(i=0;i<count;i++){
         NSMenuItem *item=[_itemArray objectAtIndex:i];
@@ -529,8 +540,16 @@ static NSUInteger PDItemModifiers(NSMenuItem *item) {
     return mask;
 }
 
+// shift turns the period and comma keys into another symbol, which one depends on the layout, while an equivalent
+// with shift names the plain key
+BOOL PDShiftedKeyIs(NSEvent *event,NSString *key) {
+    if(!([event modifierFlags]&NSShiftKeyMask))
+        return NO;
+    return ([event keyCode]==0x2f && [key isEqualToString:@"."]) || ([event keyCode]==0x2b && [key isEqualToString:@","]);
+}
+
 -(BOOL)performKeyEquivalent:(NSEvent *)event {
-    int       i,count=[_itemArray count];
+    NSInteger       i,count=[_itemArray count];
     NSString *characters=PDNormalizedKey([event charactersIgnoringModifiers]);
     NSUInteger modifiers=[event modifierFlags]&(NSCommandKeyMask|NSAlternateKeyMask|NSShiftKeyMask|NSControlKeyMask);
     
@@ -552,7 +571,7 @@ static NSUInteger PDItemModifiers(NSMenuItem *item) {
            !isalnum([key characterAtIndex:0]) && !(wanted&NSShiftKeyMask))
             held&=~NSShiftKeyMask;
         if([key length]!=0 && held==wanted &&
-           [PDNormalizedKey(key) isEqualToString:characters]){
+           ([PDNormalizedKey(key) isEqualToString:characters] || ((wanted&NSShiftKeyMask) && PDShiftedKeyIs(event,key)))){
             /* This *must* accurately reflect menu validation when ignoring or processing
                 key equivalents. Relying on update to keep isEnabled in the proper state is
                 unfortunately too tenuous.
@@ -600,7 +619,7 @@ static NSUInteger PDItemModifiers(NSMenuItem *item) {
    if([_name isEqual:name])
     return self;
    else {
-    int i,count=[_itemArray count];
+    NSInteger i,count=[_itemArray count];
     
     for(i=0;i<count;i++){
      NSMenu *check=[[[_itemArray objectAtIndex:i] submenu] _menuWithName:name];

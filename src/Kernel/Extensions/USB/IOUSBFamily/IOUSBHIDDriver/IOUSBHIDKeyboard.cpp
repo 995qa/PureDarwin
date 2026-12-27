@@ -1,3 +1,4 @@
+// Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: APSL-2.0
 #include "IOUSBHIDKeyboard.h"
 #include "PDHIDEventQueue.h"
 
@@ -78,7 +79,6 @@ bool IOUSBHIDKeyboard::start(IOService *provider)
     }
 
     IOLog("IOUSBHIDKeyboard: using existing HID protocol\n");
-    PDHIDPublishKeyboardDevice();
 
     fRunning = true;
     fPolling = true;
@@ -92,6 +92,7 @@ bool IOUSBHIDKeyboard::start(IOService *provider)
         return false;
     }
     thread_deallocate(thread);
+    PDHIDPublishKeyboardDevice();
     fLEDHandler = PDHIDRegisterLEDHandler(&IOUSBHIDKeyboard::setLEDs, this);
     IOLog("IOUSBHIDKeyboard: started\n");
     return true;
@@ -99,6 +100,7 @@ bool IOUSBHIDKeyboard::start(IOService *provider)
 
 void IOUSBHIDKeyboard::stop(IOService *provider)
 {
+    PDHIDUnpublishKeyboardDevice();
     fRunning = false;
     if (fLEDHandler) {
         PDHIDUnregisterLEDHandler(&IOUSBHIDKeyboard::setLEDs, this);

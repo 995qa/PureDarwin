@@ -38,6 +38,8 @@ ext4_fs_lock_tagged(struct ext4mount *emp, const char *who)
 			return;
 		emp->em_lock_owner = IOThreadSelf();
 		emp->em_lock_owner_tag = who;
+		emp->em_hold_freed = 0;
+		emp->em_space_pinned = 0;
 		// log nearly full: commit with the lock dropped so other vnops do not wait on the log write
 		if (tries++ >= 2 || !ext4_jnl_room_low(emp))
 			break;
@@ -63,6 +65,8 @@ ext4_fs_lock_meta(struct ext4mount *emp, int try)
 	if (++emp->em_lock_depth == 1) {
 		emp->em_lock_owner = IOThreadSelf();
 		emp->em_lock_owner_tag = "journal";
+		emp->em_hold_freed = 0;
+		emp->em_space_pinned = 0;
 	}
 	return 1;
 }
@@ -95,6 +99,20 @@ void
 ext4_fs_unlock_nocommit(struct ext4mount *emp)
 {
 	ext4_fs_unlock_common(emp, 0);
+}
+
+// each round waits for a commit, more only help if other writers took what it gave back
+#define EXT4_SPACE_TRIES 8
+
+int
+ext4_fs_unlock_retry(struct ext4mount *emp, int error, int *tries)
+{
+	int again = error == ENOSPC && emp->em_space_pinned && (*tries)++ < EXT4_SPACE_TRIES;
+
+	ext4_fs_unlock(emp);
+	if (again)
+		(void)ext4_jnl_commit(emp);
+	return again;
 }
 
 /* forward decls of the vfsops */
@@ -139,6 +157,8 @@ ext4_mount(struct mount *mp, vnode_t devvp, __unused user_addr_t data,
 		struct ext4mount *cur = (struct ext4mount *)vfs_fsprivate(mp);
 		uint32_t writable = 1;
 
+		if (vfs_iswriteupgrade(mp) && cur != NULL && ext4_aborted(cur))
+			return EROFS;
 		if (vfs_iswriteupgrade(mp) && cur != NULL && cur->em_devvp != NULL) {
 			(void)VNOP_IOCTL(cur->em_devvp, DKIOCISWRITABLE, (caddr_t)&writable, 0, ctx);
 			if (!writable)
@@ -180,7 +200,7 @@ ext4_mount(struct mount *mp, vnode_t devvp, __unused user_addr_t data,
 	if (error)
 		goto fail;
 	if (emp->em_feature_incompat & ~EXT4_INCOMPAT_SUPPORTED) {
-		E4LOG("unsupported incompat features 0x%x, not mounting",
+		E4MSG("unsupported incompat features 0x%x, not mounting",
 		    emp->em_feature_incompat & ~EXT4_INCOMPAT_SUPPORTED);
 		error = ENOTSUP;
 		goto fail;
@@ -212,11 +232,18 @@ ext4_mount(struct mount *mp, vnode_t devvp, __unused user_addr_t data,
 	 * before any other metadata is trusted (a needs-recovery fs has stale
 	 * metadata on disk until the journal is applied). Non-fatal if the fs
 	 * simply has no journal. */
+	error = ext4_data_mount(emp);
+	if (error)
+		goto fail;
+	ext4_flush_probe(emp);
 	error = ext4_jnl_mount(emp);
 	if (error) {
-		E4LOG("journal mount/replay failed: %d", error);
+		E4MSG("journal mount/replay failed: %d", error);
 		goto fail;
 	}
+	// the conversion has to be atomic with the inode, and cluster I/O works in pages: without a
+	// journal or with blocks larger than a page new blocks are zeroed on the disk instead
+	emp->em_unwritten = emp->em_jnl != NULL && emp->em_blocksize <= 4096;
 
 	vfs_setfsprivate(mp, emp);
 	/* The generic root mount object is born MNT_RDONLY|MNT_ROOTFS before
@@ -271,6 +298,8 @@ ext4_mount(struct mount *mp, vnode_t devvp, __unused user_addr_t data,
 	return 0;
 
 fail:
+	E4MSG("can't mount dev 0x%x: %d", emp->em_dev, error);
+	ext4_data_unmount(emp);
 	if (emp->em_fs_lock)
 		IORecursiveLockFree((IORecursiveLock *)emp->em_fs_lock);
 	if (emp->em_alloc_lock)
@@ -308,7 +337,7 @@ ext4_unmount(struct mount *mp, int mntflags, vfs_context_t ctx)
 	 * a VM power-off/reboot right after unmount can lose those blocks -
 	 * seen as freshly-allocated extents reading back as all-zero
 	 * ("bad extent magic 0x0") on the next boot. */
-	if (emp && emp->em_devvp)
+	if (emp && emp->em_devvp && !ext4_aborted(emp))
 		(void)VNOP_IOCTL(emp->em_devvp, DKIOCSYNCHRONIZECACHE, NULL, FWRITE, ctx);
 
 	if (emp) {
@@ -326,6 +355,7 @@ ext4_unmount(struct mount *mp, int mntflags, vfs_context_t ctx)
 		    emp->em_stats.jnl_replays);
 
 		ext4_jnl_unmount(emp);
+		ext4_data_unmount(emp);
 		if (emp->em_group_meta)
 			_FREE(emp->em_group_meta, M_TEMP);
 		vfs_setfsprivate(mp, NULL);
@@ -413,6 +443,8 @@ ext4_sync(struct mount *mp, int waitfor, vfs_context_t ctx)
 {
 	struct ext4mount *emp = VFSTOEXT4(mp);
 
+	if (emp && ext4_aborted(emp))
+		return 0;
 	// file data first, so the journal commit below covers the metadata it caused
 	(void)vnode_iterate(mp, 0, ext4_sync_callback, &waitfor);
 	if (emp) {

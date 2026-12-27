@@ -653,14 +653,11 @@ static void drawAliasBadge(NSRect icon, BOOL flipped)
 
 @implementation FinderView
 
-// every selection or folder change redraws, which is also when the File menu's state changes.
-// PD's menu bar only takes enabled states at publish time, so revalidate and publish again
-- (void)setNeedsDisplay:(BOOL)flag
+- (void)scheduleMenuUpdate
 {
     static BOOL pending;
 
-    [super setNeedsDisplay:flag];
-    if (!flag || pending)
+    if (pending)
         return;
     pending = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -676,6 +673,15 @@ static void drawAliasBadge(NSRect icon, BOOL flipped)
         published = [state retain];
         [NSApp requestMenuUpdateForWindow:nil];
     });
+}
+
+// every selection or folder change redraws, which is also when the File menu's state changes.
+// PD's menu bar only takes enabled states at publish time, so revalidate and publish again
+- (void)setNeedsDisplay:(BOOL)flag
+{
+    [super setNeedsDisplay:flag];
+    if (flag)
+        [self scheduleMenuUpdate];
 }
 
 - (instancetype)initWithFrame:(NSRect)frame path:(NSString *)path delegate:(id<FinderViewDelegate>)delegate
@@ -800,6 +806,7 @@ static void drawAliasBadge(NSRect icon, BOOL flipped)
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray *names = [[fm contentsOfDirectoryAtPath:path error:error] sortedArrayUsingSelector:@selector(caseInsensitiveCompare:)];
     NSMutableArray *entries = [NSMutableArray array];
+    BOOL hidden = FinderShowsHidden();
 
     if (names == nil)
         return nil;
@@ -809,7 +816,7 @@ static void drawAliasBadge(NSRect icon, BOOL flipped)
         BOOL dir = NO;
         struct stat st;
 
-        if ([n hasPrefix:@"."])
+        if (!hidden && [n hasPrefix:@"."])
             continue;
         e = [[[FinderEntry alloc] init] autorelease];
         e->name = [n retain];
@@ -890,8 +897,11 @@ static void drawAliasBadge(NSRect icon, BOOL flipped)
 
 - (NSRect)backButtonRect
 {
-    // with the sidebar hidden the toolbar starts after the lights, which end at 20 + 3 * 12 + 2 * 8
-    return NSMakeRect(_sidebarHidden ? 76 + 14 : [self mainX] + 12, (TB_H - 24) / 2, 26, 24);
+    // with the sidebar hidden the toolbar starts after the lights, which end at 20 + 3 * 12 + 2 * 8, or at the edge
+    // when a theme's own title bar has them
+    CGFloat lights = ([[self window] styleMask] & NSFullSizeContentViewWindowMask) ? 76 : 0;
+
+    return NSMakeRect(_sidebarHidden ? lights + 14 : [self mainX] + 12, (TB_H - 24) / 2, 26, 24);
 }
 
 - (NSRect)forwardButtonRect
@@ -1560,7 +1570,8 @@ static void drawAliasBadge(NSRect icon, BOOL flipped)
 
     if ([name length] == 0 || [name isEqualToString:[path lastPathComponent]])
         return;
-    if ([name rangeOfString:@"/"].location != NSNotFound || [name hasPrefix:@"."]) {
+    if ([name rangeOfString:@"/"].location != NSNotFound || [name isEqualToString:@"."] || [name isEqualToString:@".."] ||
+        ([name hasPrefix:@"."] && !FinderShowsHidden())) {
         NSAlert *bad = [[[NSAlert alloc] init] autorelease];
 
         [bad setMessageText:[NSString stringWithFormat:NSLocalizedString(@"The name “%@” can’t be used.", @""), name]];
@@ -2129,6 +2140,11 @@ static BOOL finderBool(NSString *key, BOOL fallback)
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : fallback;
 }
 
+BOOL FinderShowsHidden(void)
+{
+    return finderBool(@"ShowHiddenFiles", NO);
+}
+
 // the Finder setting that decides whether a disk shows on the desktop
 static NSString *volumeSetting(NSString *path)
 {
@@ -2529,6 +2545,7 @@ static id dockPref(CFStringRef key)
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     NSInteger i = [self itemAtPoint:p];
     NSUInteger mods = [event modifierFlags];
+    NSIndexSet *was = [[_selection copy] autorelease];
 
     _mayDrag = NO;
     _banding = NO;
@@ -2545,7 +2562,12 @@ static id dockPref(CFStringRef key)
         if (i >= 0)
             [_selection addIndex:i];
     }
-    [self setNeedsDisplay:YES];
+    for (NSUInteger k = 0; k < [_entries count]; k++) {
+        if ([was containsIndex:k] != [_selection containsIndex:k])
+            [self setNeedsDisplayInRect:NSInsetRect([self itemRect:k], -4, -4)];
+    }
+    if (![was isEqualToIndexSet:_selection])
+        [self scheduleMenuUpdate];
     if (i >= 0 && [event clickCount] == 2) {
         [self openSelection:nil];
     } else if (i >= 0 && [_selection containsIndex:i]) {

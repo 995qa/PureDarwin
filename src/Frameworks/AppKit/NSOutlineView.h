@@ -10,6 +10,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <AppKit/NSDragging.h>
 #import <AppKit/AppKitExport.h>
 
+@protocol NSPasteboardWriting;
 @class NSTableColumn, NSButtonCell;
 
 NS_ASSUME_NONNULL_BEGIN
@@ -26,6 +27,11 @@ APPKIT_EXPORT NSString *const NSOutlineViewColumnDidResizeNotification;
 APPKIT_EXPORT NSString *const NSOutlineViewSelectionDidChangeNotification;
 APPKIT_EXPORT NSString *const NSOutlineViewSelectionIsChangingNotification;
 
+APPKIT_EXPORT NSString *const NSOutlineViewDisclosureButtonKey;
+APPKIT_EXPORT NSString *const NSOutlineViewShowHideButtonKey;
+
+enum { NSOutlineViewDropOnItemIndex = -1 };
+
 @interface NSOutlineView : NSTableView {
     NSTableColumn *_outlineTableColumn;
     NSMapTable *_rowToItem;
@@ -35,7 +41,7 @@ APPKIT_EXPORT NSString *const NSOutlineViewSelectionIsChangingNotification;
     NSMapTable *_itemToExpansionState;
     NSMapTable *_itemToNumberOfChildren;
 
-    unsigned _numberOfCachedRows;
+    NSUInteger _numberOfCachedRows;
     NSButtonCell *_markerCell;
     NSSize _markerSize;
     id _clickedItem;
@@ -46,17 +52,21 @@ APPKIT_EXPORT NSString *const NSOutlineViewSelectionIsChangingNotification;
     BOOL _autoresizesOutlineColumn;
     BOOL _autosaveExpandedItems;
     float _editingCellPadding;
+    BOOL _weakItems;
+    // the drop target, _dropIndex is NSOutlineViewDropOnItemIndex for the item itself
+    id _dropItem;
+    NSInteger _dropIndex;
 }
 
 - (nullable NSTableColumn *)outlineTableColumn;
 
-- itemAtRow:(int)row;
-- (int)rowForItem:(id)item;
+- itemAtRow:(NSInteger)row;
+- (NSInteger)rowForItem:(id)item;
 - parentForItem:(id)item;
 
 - (BOOL)isExpandable:(id)item;
-- (int)levelForItem:(id)item;
-- (int)levelForRow:(int)row;
+- (NSInteger)levelForItem:(id)item;
+- (NSInteger)levelForRow:(NSInteger)row;
 - (BOOL)isItemExpanded:(id)item;
 - (CGFloat)indentationPerLevel;
 
@@ -83,12 +93,22 @@ APPKIT_EXPORT NSString *const NSOutlineViewSelectionIsChangingNotification;
 
 - (NSRect)frameOfOutlineCellAtRow:(NSInteger)row;
 
+- (nullable id)child:(NSInteger)index ofItem:(nullable id)item;
+- (NSInteger)numberOfChildrenOfItem:(nullable id)item;
+- (NSInteger)childIndexForItem:(id)item;
+
+- (void)insertItemsAtIndexes:(NSIndexSet *)indexes inParent:(nullable id)parent withAnimation:(NSTableViewAnimationOptions)animationOptions;
+- (void)removeItemsAtIndexes:(NSIndexSet *)indexes inParent:(nullable id)parent withAnimation:(NSTableViewAnimationOptions)animationOptions;
+- (void)moveItemAtIndex:(NSInteger)fromIndex inParent:(nullable id)oldParent toIndex:(NSInteger)toIndex inParent:(nullable id)newParent;
+
+@property BOOL stronglyReferencesItems;
+
 @end
 
 @interface NSObject (NSOutlineView_dataSource)
-- (int)outlineView:(NSOutlineView *)outlineView numberOfChildrenOfItem:(id)item;
+- (NSInteger)outlineView:(NSOutlineView *)outlineView numberOfChildrenOfItem:(id)item;
 - (BOOL)outlineView:(NSOutlineView *)outlineView isItemExpandable:(id)item;
-- outlineView:(NSOutlineView *)outlineView child:(int)index ofItem:(id)item;
+- outlineView:(NSOutlineView *)outlineView child:(NSInteger)index ofItem:(id)item;
 - outlineView:(NSOutlineView *)outlineView objectValueForTableColumn:(NSTableColumn *)tableColumn byItem:(id)item;
 - (void)outlineView:(NSOutlineView *)outlineView setObjectValue:(id)object forTableColumn:(NSTableColumn *)tableColumn byItem:(id)item;
 @end
@@ -113,6 +133,24 @@ APPKIT_EXPORT NSString *const NSOutlineViewSelectionIsChangingNotification;
 - (void)outlineViewColumnDidResize:(NSNotification *)note;
 - (void)outlineViewSelectionIsChanging:(NSNotification *)note;
 - (void)outlineViewSelectionDidChange:(NSNotification *)note;
+@end
+
+@interface NSObject (NSOutlineView_views)
+- (nullable NSView *)outlineView:(NSOutlineView *)outlineView viewForTableColumn:(nullable NSTableColumn *)tableColumn item:(id)item;
+- (nullable NSTableRowView *)outlineView:(NSOutlineView *)outlineView rowViewForItem:(id)item;
+- (void)outlineView:(NSOutlineView *)outlineView didAddRowView:(NSTableRowView *)rowView forRow:(NSInteger)row;
+- (void)outlineView:(NSOutlineView *)outlineView didRemoveRowView:(NSTableRowView *)rowView forRow:(NSInteger)row;
+- (CGFloat)outlineView:(NSOutlineView *)outlineView heightOfRowByItem:(id)item;
+- (BOOL)outlineView:(NSOutlineView *)outlineView isGroupItem:(id)item;
+- (BOOL)outlineView:(NSOutlineView *)outlineView shouldShowOutlineCellForItem:(id)item;
+- (NSIndexSet *)outlineView:(NSOutlineView *)outlineView selectionIndexesForProposedSelection:(NSIndexSet *)proposedSelectionIndexes;
+- (void)outlineView:(NSOutlineView *)outlineView didClickTableColumn:(NSTableColumn *)tableColumn;
+- (nullable id<NSPasteboardWriting>)outlineView:(NSOutlineView *)outlineView pasteboardWriterForItem:(id)item;
+- (BOOL)outlineView:(NSOutlineView *)outlineView writeItems:(NSArray *)items toPasteboard:(NSPasteboard *)pasteboard;
+- (NSDragOperation)outlineView:(NSOutlineView *)outlineView validateDrop:(id<NSDraggingInfo>)info proposedItem:(nullable id)item proposedChildIndex:(NSInteger)index;
+- (BOOL)outlineView:(NSOutlineView *)outlineView acceptDrop:(id<NSDraggingInfo>)info item:(nullable id)item childIndex:(NSInteger)index;
+- (void)outlineView:(NSOutlineView *)outlineView draggingSession:(NSDraggingSession *)session willBeginAtPoint:(NSPoint)screenPoint forItems:(NSArray *)draggedItems;
+- (void)outlineView:(NSOutlineView *)outlineView draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)operation;
 @end
 
 @interface NSObject (NSOutlineView_cellSizing)

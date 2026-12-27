@@ -369,7 +369,7 @@ static NSString *startupDisk(void)
 
 - (void)drawRect:(NSRect)dirty
 {
-    NSImage *logo = [[[NSImage alloc] initWithContentsOfFile:[[NSBundle mainBundle] pathForResource:@"beak-large" ofType:@"png"]] autorelease];
+    NSImage *logo = [[[NSImage alloc] initWithContentsOfFile:[[NSBundle mainBundle] pathForResource:@"logo-large" ofType:@"png"]] autorelease];
     NSDictionary *key = @{ NSFontAttributeName: font(@"Inter-SemiBold", 11), NSForegroundColorAttributeName: grey(0x1b) };
     NSDictionary *value = @{ NSFontAttributeName: font(@"Inter-Regular", 11), NSForegroundColorAttributeName: grey(0x4a) };
     NSDictionary *fine = @{ NSFontAttributeName: font(@"Inter-Regular", 10), NSForegroundColorAttributeName: grey(0x8a) };
@@ -417,6 +417,33 @@ static NSString *startupDisk(void)
 - (BOOL)acceptsFirstMouse:(NSEvent *)event
 {
     return YES;
+}
+
+// the menu that opens the panel works from the keyboard, so the panel has to as well
+- (BOOL)acceptsFirstResponder
+{
+    return YES;
+}
+
+- (void)keyDown:(NSEvent *)event
+{
+    NSString *c = [event charactersIgnoringModifiers];
+
+    if ([c isEqualToString:@"\e"])
+        [[self window] performClose:nil];
+    else if ([c isEqualToString:@"\r"])
+        [self moreInfo];
+    else
+        [super keyDown:event];
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event
+{
+    if (([event modifierFlags] & NSCommandKeyMask) && [[event charactersIgnoringModifiers] isEqualToString:@"w"]) {
+        [[self window] performClose:nil];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
 }
 
 // the title bar is gone, so the panel's whole background moves the window
@@ -471,6 +498,7 @@ static NSString *startupDisk(void)
     }
     [_window setFrameOrigin:NSMakePoint(floor(NSMidX(screen) - PANEL_W / 2), floor(NSMidY(screen) - PANEL_H / 2 + 40))];
     [_window makeKeyAndOrderFront:nil];
+    [_window makeFirstResponder:[_window contentView]];
 }
 
 @end

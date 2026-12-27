@@ -6,6 +6,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOFilterInterruptEventSource.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/pci/IOPCIDevice.h>
 #include <pexpert/pexpert.h>
@@ -266,21 +267,44 @@ gpu_arch(IOPCIDevice *dev)
 	return (boot0 >> 20) & 0x1f0;
 }
 
-// Maxwell, Pascal and Volta only: 580 has no Kepler, and Turing on runs GSP firmware, nouveau's.
-// pdnv=0 leaves every card to nouveau
+// The boot console may point into a BAR the resource manager is about to remap.
+static bool
+bootConsoleOnGPU(IOPlatformExpert *platform, const struct pdnv_pci_dev &info, PE_Video &video)
+{
+	if (platform == NULL || platform->getConsoleInfo(&video) != kIOReturnSuccess)
+		return false;
+
+	uint64_t phys = video.v_baseAddr & ~3ull;
+	uint64_t length = (uint64_t)video.v_rowBytes * video.v_height;
+	if (phys == 0 || length == 0)
+		return false;
+
+	for (int i = 0; i < info.nbars; i++) {
+		const struct pdnv_pci_bar &bar = info.bars[i];
+
+		if (phys >= bar.cpu_address && length <= bar.size &&
+		    phys - bar.cpu_address <= bar.size - length)
+			return true;
+	}
+	return false;
+}
+
+// Maxwell through Volta by default. Allow Turing through Ada for explicit GSP testing.
 IOService *
 PDNVGPU::probe(IOService *provider, SInt32 *score)
 {
 	IOPCIDevice *dev = OSDynamicCast(IOPCIDevice, provider);
 	uint32_t arch;
-	int on = 1;
+	int on = 1, nouveau = 0, gsp = 0;
 
 	PE_parse_boot_argn("pdnv", &on, sizeof(on));
-	if (dev == NULL || on == 0)
+	PE_parse_boot_argn("pdnouveau", &nouveau, sizeof(nouveau));
+	if (dev == NULL || on == 0 || nouveau >= 2)
 		return NULL;
+	PE_parse_boot_argn("pdnv_gsp", &gsp, sizeof(gsp));
 	arch = gpu_arch(dev);
-	if (arch < 0x110 || arch > 0x140) {
-		IOLog("PDNVGPU: %02x:%02x.%x architecture 0x%x is not one 580 drives without GSP, leaving it\n",
+	if (arch < 0x110 || arch > (gsp == 1 ? 0x190 : 0x140)) {
+		IOLog("PDNVGPU: %02x:%02x.%x leaving architecture 0x%x to another driver\n",
 		    dev->getBusNumber(), dev->getDeviceNumber(), dev->getFunctionNumber(), arch);
 		return NULL;
 	}
@@ -346,9 +370,19 @@ PDNVGPU::start(IOService *provider)
 	dev->setMemoryEnable(true);
 	dev->setBusMasterEnable(true);
 
+	IOPlatformExpert *platform = getPlatform();
+	PE_Video video;
+	bool pausedConsole = bootConsoleOnGPU(platform, info, video);
+	if (pausedConsole) {
+		// Stop the console before RM can reuse the GOP aperture for scanout or display state.
+		platform->setConsoleInfo(NULL, kPEDisableScreen);
+		IOLog("PDNVGPU: paused firmware console at 0x%llx (%lux%lu pitch %lu) before RM probe\n",
+		    (uint64_t)video.v_baseAddr & ~3ull, video.v_width, video.v_height, video.v_rowBytes);
+	}
+
 	fGPU = pdnv_gpu_probe(&info);
 	if (fGPU == NULL)
-		return false;
+		goto restoreConsole;
 
 	// the line interrupt, index 0, as the Linux layer falls back to without MSI
 	fWorkLoop = IOWorkLoop::workLoop();
@@ -356,7 +390,7 @@ PDNVGPU::start(IOService *provider)
 	if (fWorkLoop == NULL || fInterrupt == NULL || fWorkLoop->addEventSource(fInterrupt) != kIOReturnSuccess) {
 		IOLog("PDNVGPU: no interrupt\n");
 		dropInterrupt();
-		return false;
+		goto restoreConsole;
 	}
 	fInterrupt->enable();
 
@@ -370,11 +404,16 @@ PDNVGPU::start(IOService *provider)
 		// with no handler left, a line the card holds asserted would keep firing
 		dev->configWrite16(kIOPCIConfigCommand, dev->configRead16(kIOPCIConfigCommand) | kIOPCICommandInterruptDisable);
 		dev->setBusMasterEnable(false);
-		return false;
+		goto restoreConsole;
 	}
 	pdnv_dev_add_gpu(pdnv_gpu_state(fGPU));
 	registerService();
 	return true;
+
+restoreConsole:
+	if (pausedConsole)
+		platform->setConsoleInfo(NULL, kPEEnableScreen);
+	return false;
 }
 
 // takes the handler off the line before the event source and work loop go

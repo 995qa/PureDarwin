@@ -15,6 +15,7 @@ OSDefineMetaClassAndStructors(ApplePS2Mouse, IOService);
 #define kPacketButtonMask   0x07
 #define kPacketXSign        0x10
 #define kPacketYSign        0x20
+#define kPacketOverflow     0xC0    /* both axes at once, a dead port rather than a hand */
 
 #define kMouseIdWheel       3       /* IntelliMouse: packets grow to 4 bytes */
 
@@ -28,6 +29,7 @@ bool ApplePS2Mouse::init(OSDictionary * dict)
     _packetByte         = 0;
     _packetLength       = 3;
     _lastButtons        = 0;
+    _badPacketLogged    = false;
     bzero(_packet, sizeof(_packet));
     return true;
 }
@@ -48,6 +50,16 @@ bool ApplePS2Mouse::start(IOService * provider)
 
     _device = OSDynamicCast(ApplePS2MouseDevice, provider);
     if (_device == NULL) {
+        return false;
+    }
+
+    /* A controller without a mouse still publishes this nub, and its port can read back junk. */
+    bool present = false;
+    for (int tries = 0; tries < 3 && !present; tries++) {
+        present = sendCommand(kDP_SetDefaultsAndDisable);
+    }
+    if (!present) {
+        IOLog("ApplePS2Mouse: nothing acknowledged, no mouse on this port\n");
         return false;
     }
 
@@ -73,7 +85,7 @@ bool ApplePS2Mouse::start(IOService * provider)
 
     setMouseEnable(true);
 
-    /* Shared with the USB HID mouse: whichever starts first makes the node. */
+    /* Shared with the USB HID mouse. */
     PDHIDPublishPS2MouseDevice();
 
     IOLog("ApplePS2Mouse: started ps2mouse%u (%u-byte packets)\n",
@@ -83,6 +95,7 @@ bool ApplePS2Mouse::start(IOService * provider)
 
 void ApplePS2Mouse::stop(IOService * provider)
 {
+    PDHIDUnpublishPS2MouseDevice();
     setMouseEnable(false);
     if (_interruptInstalled) {
         _device->uninstallInterruptAction();
@@ -199,6 +212,16 @@ static SInt8 clampToSInt8(SInt32 value)
 
 void ApplePS2Mouse::dispatchPacket()
 {
+    /* A dead port reads as 0xff, which is every button held and a step down and to the left. */
+    if ((_packet[0] & kPacketOverflow) == kPacketOverflow) {
+        if (!_badPacketLogged) {
+            _badPacketLogged = true;
+            IOLog("ApplePS2Mouse: ignoring bad packets, the first is %02x %02x %02x\n",
+                _packet[0], _packet[1], _packet[2]);
+        }
+        return;
+    }
+
     UInt8  buttons = _packet[0] & kPacketButtonMask;
     SInt32 dx, dy, wheel = 0;
 

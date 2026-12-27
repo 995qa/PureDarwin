@@ -24,7 +24,7 @@
 , targetTriple ? "x86_64-apple-darwin20.4"
 }:
 
-# metal-window and Indium's tests (see metal-window.nix and indium-pd.nix) on PureDarwin's own userland: airjitd's executor with the Vulkan backend, PD libSystem/libc++/libLLVM and the vulkan loader,
+# metal-window and Indium's tests (see metal-window.nix and indium-pd.nix) on PureDarwin's own userland: airjitd's executor with the Vulkan backend, PD libSystem/libc++/libLLVMDrivers and the vulkan loader,
 # windows from GLFW on Xorg. Run them as metal-pd window|cube|lighting|... [--cpu|--copy|--lavapipe] [args]
 let
   sdk = "${appleSdk}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk";
@@ -65,8 +65,8 @@ stdenv.mkDerivation {
       -Wl,-dylib_file,/usr/lib/system/libdyld.dylib:${libSystem}/usr/lib/system/libdyld.dylib \
       -Wl,-platform_version,macos,26.5,26.5 \
       -L${libSystem}/usr/lib -L${libcxxDylib}/usr/lib -L${libcxxabiDylib}/usr/lib -L${llvm}/usr/lib \
-      -L${vulkanLoader}/usr/lib -F${iokit}/System/Library/Frameworks -L${corefoundation}/usr/lib -L${glfw}/usr/local/lib -L${mesa}/usr/lib -L${spirvCross}/usr/lib"
-    LIBS="-lEGL -lGL -lspirv-cross-c-shared -lglfw -lLLVM-21 -lvulkan -framework IOKit -lCoreFoundation -lc++ -lc++abi -lSystem"
+      -L${vulkanLoader}/usr/lib -F${iokit}/System/Library/Frameworks -L${corefoundation}/usr/lib -L${glfw}/usr/lib -L${mesa}/usr/lib -L${spirvCross}/usr/lib"
+    LIBS="-lEGL -lGL -lspirv-cross-c-shared -lglfw -lLLVMDrivers -lvulkan -framework IOKit -lCoreFoundation -lc++ -lc++abi -lSystem"
 
     # PD libSystem exports dispatch_apply but not dispatch_apply_f (an export-list gap)
     cat > pd_apply_f.c <<'EOF'
@@ -78,7 +78,7 @@ stdenv.mkDerivation {
     EOF
 
     objs=""
-    for f in airjitd/*.c airjitd/llvm/*.c airjitd/vulkan/vk.c airjitd/opengl/*.c pdmtl/pdmtl.c pdmtl/pdmtl_window.c pd_apply_f.c \
+    for f in airjitd/*.c airjitd/llvm/*.c airjitd/vulkan/vk.c airjitd/opengl/*.c pdmtl/pdmtl.c pdmtl/argbuf.c pdmtl/pdmtl_window.c pd_apply_f.c \
              air2spv/spv.c air2spv/translate.c air2spv/iface.c air2spv/air.c air2spv/cfg.c air2spv/a2s.c; do
       case $f in airjitd/main.c|airjitd/static_llvm_shim.c|airjitd/dump.c) continue ;; esac
       o=$(echo "$f" | tr / _); o=''${o%.c}.o
@@ -159,6 +159,11 @@ stdenv.mkDerivation {
     export AIRJITD_CACHE=''${AIRJITD_CACHE:-/var/tmp/metal-pd-cache}
     mkdir -p "$AIRJITD_CACHE"
     icd=/usr/share/vulkan/icd.d
+    case $(uname -m) in
+      arm64|aarch64) lvp=lvp_icd.arm64.json ;;
+      *) lvp=lvp_icd.x86_64.json ;;
+    esac
+    sw=
     # the driver files that exist, in order of preference: the host's GPU drivers first under pdlinux, venus first in a VM
     pick() {
       out=
@@ -167,20 +172,23 @@ stdenv.mkDerivation {
       done
       echo "$out"
     }
-    hw=$(pick radeon_icd.x86_64.json intel_icd.x86_64.json nouveau_icd.x86_64.json)
-    venus=$(pick virtio_icd.x86_64.json)
-    lvp=$(pick lvp_icd.x86_64.json)
-    sw=
-    if [ -z "$VK_DRIVER_FILES" ]; then
-      if uname -v 2>/dev/null | grep -q pdlinux; then
-        drivers="$hw:$lvp"
-      else
-        drivers="$venus:$hw:$lvp"
-        [ -n "$venus" ] && sw=1
-      fi
-      drivers=$(echo "$drivers" | sed 's/::*/:/g; s/^://; s/:$//')
-      [ -n "$drivers" ] && export VK_DRIVER_FILES=$drivers
-    fi
+    # The executor can select the Venus ICD from VN_DEBUG when the session has not named it yet.
+    case ",$(printf '%s' "''${VN_DEBUG-}" | tr '[:space:]' ',')," in
+      *,vtest,*) ;;
+      *)
+        if [ -z "''${VK_DRIVER_FILES+x}''${VK_ICD_FILENAMES+x}''${VK_ADD_DRIVER_FILES+x}''${AIRJITD_VK_ICD+x}" ]; then
+          hw=$(pick radeon_icd.x86_64.json intel_icd.x86_64.json intel_hasvk_icd.x86_64.json nouveau_icd.x86_64.json)
+          venus=$(pick virtio_icd.x86_64.json)
+          if uname -v 2>/dev/null | grep -q pdlinux; then
+            drivers="$hw:$(pick "$lvp")"
+          else
+            drivers="$venus:$hw:$(pick "$lvp")"
+            [ -n "$venus" ] && sw=1
+          fi
+          drivers=$(echo "$drivers" | sed 's/::*/:/g; s/^://; s/:$//')
+          [ -n "$drivers" ] && export VK_DRIVER_FILES=$drivers
+        fi ;;
+    esac
     lib=$S/demo.metallib
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -189,7 +197,7 @@ stdenv.mkDerivation {
         --copy) export PDMTL_PRESENT=copy ;;
         --sw) sw=1 ;;
         --mailbox) export PDMTL_PRESENT_MODE=mailbox ;;
-        --lavapipe) export AIRJITD_BACKEND=vk VK_DRIVER_FILES=$lvp ;;
+        --lavapipe) export AIRJITD_BACKEND=vk VK_DRIVER_FILES="$icd/$lvp" ;;
         *) break ;;
       esac
       shift

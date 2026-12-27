@@ -56,11 +56,24 @@ static BOOL darkNow(void)
     return [[NSAppearance currentDrawingAppearance] _isDark];
 }
 
+static BOOL contrastNow(void)
+{
+    return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldIncreaseContrast];
+}
+
 // palette colours follow the appearance, the rest are fixed
 static NSColor *rgb(int r, int g, int b)
 {
+    // the greys of labels and headings
+    static const unsigned faint[] = { 0x8a8a8a, 0x6e6e6e, 0x9a8b7e, 0x8a7d72, 0x6b5d52, 0xb9aea4 };
     unsigned light = (unsigned)(r << 16 | g << 8 | b);
 
+    if (contrastNow()) {
+        for (unsigned i = 0; i < sizeof(faint) / sizeof(faint[0]); i++) {
+            if (faint[i] == light)
+                return darkNow() ? fixed(0xd8, 0xd8, 0xd8) : fixed(0x3c, 0x3c, 0x3c);
+        }
+    }
     for (unsigned i = 0; i < sizeof(palette) / sizeof(palette[0]); i++) {
         if (palette[i].light != light)
             continue;
@@ -77,6 +90,12 @@ static NSColor *rgb(int r, int g, int b)
 static NSColor *surface(void)
 {
     return darkNow() ? fixed(0x30, 0x2d, 0x2f) : [NSColor whiteColor];
+}
+
+// the outline of cards and controls with increased contrast
+static NSColor *contrastEdge(void)
+{
+    return darkNow() ? fixed(0xb8, 0xb8, 0xb8) : fixed(0x50, 0x50, 0x50);
 }
 
 static NSColor *rgba(int r, int g, int b, CGFloat a)
@@ -154,7 +173,10 @@ static NSImage *bannerPicture(NSString *path, PDDesktopMode mode, NSColor *color
 {
     static NSImage *ready;
     static NSString *readyKey, *buildingKey;
-    NSString *key = [NSString stringWithFormat:@"%@|%d|%@|%gx%g", path, (int)mode, color, screen.width, screen.height];
+    // by the colour's values, its description names an address that is another one at every draw
+    NSColor *rgb = [color colorUsingColorSpaceName:NSDeviceRGBColorSpace];
+    NSString *key = [NSString stringWithFormat:@"%@|%d|%g %g %g|%gx%g", path, (int)mode, [rgb redComponent], [rgb greenComponent],
+                                               [rgb blueComponent], screen.width, screen.height];
 
     if (ready != nil && [readyKey isEqualToString:key])
         return ready;
@@ -281,7 +303,8 @@ static NSArray *sections(void)
     return @[
         @[ NSLocalizedString(@"You", @""), @[ @[ @"appearance", NSLocalizedString(@"Appearance", @""), NSLocalizedString(@"Theme and dock", @""), @"pref-display" ],
                       @[ @"wallpaper", NSLocalizedString(@"Desktop & Wallpaper", @""), NSLocalizedString(@"Picture, layout and colour", @""), @"pref-display" ],
-                      @[ @"users", NSLocalizedString(@"Users & Groups", @""), NSLocalizedString(@"Accounts and passwords", @""), @"pref-user" ] ] ],
+                      @[ @"users", NSLocalizedString(@"Users & Groups", @""), NSLocalizedString(@"Accounts and passwords", @""), @"pref-user" ],
+                      @[ @"accessibility", NSLocalizedString(@"Accessibility", @""), NSLocalizedString(@"Contrast, zoom and typing", @""), @"accessibility", @"3d8fe6" ] ] ],
         @[ NSLocalizedString(@"System", @""), @[ @[ @"boot", NSLocalizedString(@"Startup & Boot", @""), NSLocalizedString(@"Boot args and disk", @""), @"settings" ],
                          @[ @"services", NSLocalizedString(@"Services", @""), NSLocalizedString(@"launchd daemons", @""), @"terminal" ],
                          @[ @"kexts", NSLocalizedString(@"Kernel Extensions", @""), NSLocalizedString(@"Kernel collection", @""), @"folder" ],
@@ -311,6 +334,9 @@ static NSArray *paneInfo(NSString *pane)
 @public
     NSRect rect;
     HitBlock block;
+    // a slider's track and where its knob is, for the arrow keys
+    NSRect track;
+    CGFloat value;
 }
 @end
 
@@ -332,6 +358,7 @@ static NSArray *paneInfo(NSString *pane)
     _history = [[NSMutableArray alloc] init];
     _search = [[NSMutableString alloc] init];
     _hits = [[NSMutableArray alloc] init];
+    _focus = -1;
     [self setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(screenChanged:)
                                                  name:NSApplicationDidChangeScreenParametersNotification object:nil];
@@ -359,6 +386,7 @@ static NSArray *paneInfo(NSString *pane)
     [_displayModes release];
     [_drmModes release];
     [_drmKey release];
+    [_displayIdentity release];
     [_compositorKey release];
     [_keepMode release];
     [_revertMode release];
@@ -498,6 +526,7 @@ static NSRect wifiSpinRect;
     [_pane release];
     _pane = [pane copy];
     _scroll = 0;
+    _focus = -1;
     [self loadPane:pane];
     [self setNeedsDisplay:YES];
 }
@@ -513,6 +542,7 @@ static NSRect wifiSpinRect;
     [_pane release];
     _pane = [pane copy];
     _scroll = 0;
+    _focus = -1;
     [self loadPane:pane];
     [self setNeedsDisplay:YES];
 }
@@ -525,6 +555,7 @@ static NSRect wifiSpinRect;
 - (IBAction)find:(id)sender
 {
     _searchActive = YES;
+    _focus = -1;
     [self setNeedsDisplay:YES];
 }
 
@@ -578,6 +609,10 @@ static NSRect wifiSpinRect;
 {
     NSRect knob = NSMakeRect(on ? NSMaxX(r) - 17 : NSMinX(r) + 2, NSMinY(r) + 2, 15, 15);
 
+    if (contrastNow()) {
+        [contrastEdge() setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, -1, -1) xRadius:10.5 yRadius:10.5] fill];
+    }
     [(on ? accent() : rgb(0xd8, 0xd3, 0xce)) setFill];
     [[NSBezierPath bezierPathWithRoundedRect:r xRadius:9.5 yRadius:9.5] fill];
     [[NSColor colorWithCalibratedWhite:0 alpha:0.18] setFill];
@@ -631,6 +666,8 @@ static NSRect wifiSpinRect;
         [self hit:NSMakeRect(NSMinX(track) - 8, NSMinY(r), NSWidth(track) + 16, NSHeight(r)) block:^(NSPoint p, BOOL dragging) {
             change(MIN(MAX((p.x - NSMinX(track)) / NSWidth(track), 0), 1), dragging);
         }];
+        ((SettingsHit *)[_hits lastObject])->track = track;
+        ((SettingsHit *)[_hits lastObject])->value = value;
     }];
 }
 
@@ -654,8 +691,8 @@ static void drawCapsule(NSRect b, BOOL primary)
     }
     [(darkNow() ? [NSColor colorWithCalibratedWhite:1 alpha:0.14] : [NSColor colorWithCalibratedWhite:1 alpha:0.9]) setFill];
     [shape fill];
-    [[NSColor colorWithCalibratedWhite:darkNow() ? 1 : 0 alpha:darkNow() ? 0.12 : 0.18] setStroke];
-    [shape setLineWidth:0.75];
+    [(contrastNow() ? contrastEdge() : [NSColor colorWithCalibratedWhite:darkNow() ? 1 : 0 alpha:darkNow() ? 0.12 : 0.18]) setStroke];
+    [shape setLineWidth:contrastNow() ? 1 : 0.75];
     [shape stroke];
 }
 
@@ -691,7 +728,8 @@ static void drawCapsule(NSRect b, BOOL primary)
             NSMenuItem *chosen = nil;
 
             // opens on the press like a pop-up button, the menu then owns the drag and the release
-            if (!dragging || [NSApp currentEvent] == nil || [[NSApp currentEvent] type] != NSLeftMouseDown)
+            if (!dragging || [NSApp currentEvent] == nil ||
+                ([[NSApp currentEvent] type] != NSLeftMouseDown && [[NSApp currentEvent] type] != NSKeyDown))
                 return;
             for (NSUInteger i = 0; i < [items count]; i++) {
                 NSMenuItem *item = [menu addItemWithTitle:items[i] action:@selector(popupPicked:) keyEquivalent:@""];
@@ -743,7 +781,7 @@ static void drawCapsule(NSRect b, BOOL primary)
     for (NSDictionary *row in rows)
         h += [row[@"h"] doubleValue];
     box = NSMakeRect(x, y, w, h);
-    [(darkNow() ? [NSColor colorWithCalibratedWhite:1 alpha:0.06] : rgba(80, 50, 30, 0.1)) setFill];
+    [(contrastNow() ? contrastEdge() : darkNow() ? [NSColor colorWithCalibratedWhite:1 alpha:0.06] : rgba(80, 50, 30, 0.1)) setFill];
     [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, -1, -1) xRadius:CARD_R + 1 yRadius:CARD_R + 1] fill];
     [surface() setFill];
     [[NSBezierPath bezierPathWithRoundedRect:box xRadius:CARD_R yRadius:CARD_R] fill];
@@ -864,8 +902,8 @@ static void drawCapsule(NSRect b, BOOL primary)
             CGFloat tx = NSMinX(r) + 12 + 30 + 10;
 
             { TSTART;
-            [(darkNow() ? [NSColor colorWithCalibratedWhite:1 alpha:0.06] : rgba(80, 50, 30, 0.1)) setFill];
-            [[NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(NSInsetRect(r, -1, -1), 0, 0.5) xRadius:CARD_R + 1 yRadius:CARD_R + 1] fill];
+            [(contrastNow() ? contrastEdge() : darkNow() ? [NSColor colorWithCalibratedWhite:1 alpha:0.06] : rgba(80, 50, 30, 0.1)) setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(NSInsetRect(r, -1, -1), 0, contrastNow() ? 0 : 0.5) xRadius:CARD_R + 1 yRadius:CARD_R + 1] fill];
             [surface() setFill];
             [[NSBezierPath bezierPathWithRoundedRect:r xRadius:CARD_R yRadius:CARD_R] fill];
             TEND(tCard); }
@@ -972,8 +1010,8 @@ static void drawCapsule(NSRect b, BOOL primary)
             PDPushWindowStyle();
             [self setNeedsDisplay:YES];
         }],
-        [self switchRow:@"Window shadows" sub:nil code:NO dot:nil on:PDWindowStyleEnabled(@"PDWindowShadows") enabled:YES toggle:^(BOOL on) {
-            PDSetGlobalPref(@"PDWindowShadows", on ? nil : @NO);
+        [self popupRow:NSLocalizedString(@"Window shadows", @"") items:@[ NSLocalizedString(@"None", @""), NSLocalizedString(@"Subtle", @""), NSLocalizedString(@"Default", @""), NSLocalizedString(@"Strong", @"") ] selected:PDWindowShadowChoice() pick:^(NSUInteger i) {
+            PDSetWindowShadowChoice(i);
             PDPushWindowStyle();
             [self setNeedsDisplay:YES];
         }],
@@ -1833,6 +1871,7 @@ static id heap(id block)
 // the display mode file displaymode keeps, and its mode client on a DRM framebuffer
 #define PDDisplayModePrefs "/Library/Preferences/org.puredarwin.displaymode.plist"
 #define PDDisplayModeClient 0x7064646dU // 'pddm'
+#define PDDisplaySetBrightness 3
 
 static uint32_t numberIn(NSDictionary *d, NSString *key)
 {
@@ -1876,11 +1915,46 @@ static NSString *displayKey(io_service_t fb)
 
 static NSString *hzName(uint32_t mhz)
 {
-    NSString *n = mhz % 1000 == 0 ? [NSString stringWithFormat:@"%u", mhz / 1000] :
-        [NSString stringWithFormat:@"%u.%02u", mhz / 1000, (mhz % 1000 + 5) / 10];
+    const uint32_t hundredths = mhz / 10 + (mhz % 10 >= 5);
+    NSString *n = hundredths % 100 == 0 ? [NSString stringWithFormat:@"%u", hundredths / 100] :
+        [NSString stringWithFormat:@"%u.%02u", hundredths / 100, hundredths % 100];
     if ([n hasSuffix:@"0"] && [n rangeOfString:@"."].location != NSNotFound)
         n = [n substringToIndex:[n length] - 1];
     return [NSString stringWithFormat:NSLocalizedString(@"%@ Hz", @""), n];
+}
+
+static NSString *displayIdentity(io_service_t fb)
+{
+    CFTypeRef value = IORegistryEntryCreateCFProperty(fb, CFSTR("IODisplayEDID"), NULL, 0);
+    NSString *name = nil;
+    if (value != NULL && CFGetTypeID(value) == CFDataGetTypeID() &&
+        CFDataGetLength((CFDataRef)value) >= 128) {
+        const uint8_t *edid = CFDataGetBytePtr((CFDataRef)value);
+        for (unsigned offset = 54; offset <= 108; offset += 18) {
+            const uint8_t *descriptor = edid + offset;
+            if (descriptor[0] || descriptor[1] || descriptor[2] || descriptor[3] != 0xfc)
+                continue;
+            NSUInteger length = 0;
+            while (length < 13 && descriptor[5 + length] && descriptor[5 + length] != '\n')
+                ++length;
+            name = [[[[NSString alloc] initWithBytes:descriptor + 5 length:length
+                encoding:NSASCIIStringEncoding] autorelease]
+                stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if ([name length] != 0)
+                break;
+        }
+        if ([name length] == 0) {
+            const unsigned maker = (unsigned)edid[8] << 8 | edid[9];
+            const unsigned a = (maker >> 10) & 31, b = (maker >> 5) & 31, c = maker & 31;
+            if (a >= 1 && a <= 26 && b >= 1 && b <= 26 && c >= 1 && c <= 26)
+                name = [NSString stringWithFormat:@"%c%c%c %04X", '@' + a, '@' + b, '@' + c,
+                    (unsigned)edid[10] | (unsigned)edid[11] << 8];
+        }
+    }
+    if (value != NULL)
+        CFRelease(value);
+    return [name length] ? name : stringProperty(fb, CFSTR("PDDisplayConnectorName")) ?:
+        stringProperty(fb, CFSTR("PDDisplayConnectorType"));
 }
 
 - (void)loadDrmModes
@@ -1888,11 +1962,15 @@ static NSString *hzName(uint32_t mhz)
     io_iterator_t iter;
     io_service_t fb, best = IO_OBJECT_NULL, first = IO_OBJECT_NULL;
     uint64_t bestID = UINT64_MAX, firstID = UINT64_MAX;
+    unsigned bestPriority = 0;
 
     [_drmModes release];
     _drmModes = nil;
     [_drmKey release];
     _drmKey = nil;
+    [_displayIdentity release];
+    _displayIdentity = nil;
+    _drmFixed = NO;
     [_compositorKey release];
     _compositorKey = nil;
     if (IOServiceGetMatchingServices(kIOMasterPortDefault, IOServiceMatching("IOFramebuffer"), &iter) != KERN_SUCCESS)
@@ -1901,17 +1979,21 @@ static NSString *hzName(uint32_t mhz)
     while ((fb = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
         CFTypeRef control = IORegistryEntryCreateCFProperty(fb, CFSTR("PDDisplayModeControl"), NULL, 0);
         uint64_t entry = 0;
-        BOOL drm = control != NULL && CFGetTypeID(control) == CFStringGetTypeID() && [(NSString *)control isEqualToString:@"drm"];
+        NSString *kind = control != NULL && CFGetTypeID(control) == CFStringGetTypeID() ?
+            (NSString *)control : nil;
+        unsigned priority = [kind isEqualToString:@"drm"] ? 2 :
+            [kind isEqualToString:@"drm-fixed"] ? 1 : 0;
 
         if (control != NULL)
             CFRelease(control);
         IORegistryEntryGetRegistryEntryID(fb, &entry);
-        if (drm && entry < bestID) {
+        if (priority > bestPriority || (priority != 0 && priority == bestPriority && entry < bestID)) {
             if (best != IO_OBJECT_NULL)
                 IOObjectRelease(best);
             best = fb;
             bestID = entry;
-        } else if (!drm && entry < firstID) {
+            bestPriority = priority;
+        } else if (priority == 0 && entry < firstID) {
             if (first != IO_OBJECT_NULL)
                 IOObjectRelease(first);
             first = fb;
@@ -1923,8 +2005,10 @@ static NSString *hzName(uint32_t mhz)
     IOObjectRelease(iter);
     // no DRM display: the compositor switches the oldest framebuffer's modes, they are filed under its key
     if (first != IO_OBJECT_NULL) {
-        if (best == IO_OBJECT_NULL)
+        if (best == IO_OBJECT_NULL) {
             _compositorKey = [displayKey(first) retain];
+            _displayIdentity = [displayIdentity(first) retain];
+        }
         IOObjectRelease(first);
     }
     if (best == IO_OBJECT_NULL)
@@ -1934,6 +2018,8 @@ static NSString *hzName(uint32_t mhz)
         _drmModes = [(NSArray *)modes copy];
         _drmKey = [displayKey(best) retain];
         _drmEntry = bestID;
+        _drmFixed = bestPriority == 1;
+        _displayIdentity = [displayIdentity(best) retain];
     }
     if (modes != NULL)
         CFRelease(modes);
@@ -1941,21 +2027,48 @@ static NSString *hzName(uint32_t mhz)
 }
 
 // switches the main DRM display to a mode ID through its mode client, which any user may do
-- (BOOL)switchDrmMode:(uint32_t)modeID
+- (BOOL)sendDrmSelector:(uint32_t)selector value:(uint64_t)value
 {
     io_service_t fb = IOServiceGetMatchingService(kIOMasterPortDefault, IORegistryEntryIDMatching(_drmEntry));
     io_connect_t conn = IO_OBJECT_NULL;
-    uint64_t in = modeID;
     kern_return_t kr = KERN_FAILURE;
 
     if (fb == IO_OBJECT_NULL)
         return NO;
     if (IOServiceOpen(fb, mach_task_self(), PDDisplayModeClient, &conn) == KERN_SUCCESS) {
-        kr = IOConnectCallScalarMethod(conn, 0, &in, 1, NULL, NULL);
+        kr = IOConnectCallScalarMethod(conn, selector, &value, 1, NULL, NULL);
         IOServiceClose(conn);
     }
     IOObjectRelease(fb);
     return kr == KERN_SUCCESS;
+}
+
+- (BOOL)switchDrmMode:(uint32_t)modeID
+{
+    return [self sendDrmSelector:0 value:modeID];
+}
+
+- (NSDictionary *)drmBrightnessRow
+{
+    io_service_t fb = IOServiceGetMatchingService(kIOMasterPortDefault, IORegistryEntryIDMatching(_drmEntry));
+    if (fb == IO_OBJECT_NULL)
+        return nil;
+    CFTypeRef property = IORegistryEntryCreateCFProperty(fb, CFSTR("PDDisplayBrightness"), NULL, 0);
+    IOObjectRelease(fb);
+    if (property == NULL)
+        return nil;
+    NSDictionary *brightness = CFGetTypeID(property) == CFDictionaryGetTypeID() ? (NSDictionary *)property : nil;
+    uint32_t value = numberIn(brightness, @"Value"), maximum = numberIn(brightness, @"Maximum");
+    CFRelease(property);
+    if (maximum == 0 || value > maximum)
+        return nil;
+    return [self sliderRow:NSLocalizedString(@"Brightness", @"") value:(CGFloat)value / maximum change:^(CGFloat fraction, BOOL dragging) {
+        if (!dragging) {
+            BOOL changed = [self sendDrmSelector:PDDisplaySetBrightness value:MAX(1, llround(fraction * maximum))];
+            [self setMessage:changed ? nil : NSLocalizedString(@"The display did not accept that brightness.", @"")];
+            [self setNeedsDisplay:YES];
+        }
+    }];
 }
 
 // a mode of the compositor's list by its CoreGraphics ID, switched through the compositor
@@ -2067,7 +2180,11 @@ static NSDictionary *compositorMode(CGDisplayModeRef m)
     NSDictionary *m = [[_keepMode retain] autorelease];
     NSString *value = [NSString stringWithFormat:@"%ux%u@%u", numberIn(m, @"Width"), numberIn(m, @"Height"), numberIn(m, @"RefreshMilliHz")];
     NSString *key = _keepCompositor ? _compositorKey : _drmKey;
+    CGDisplayConfigRef config;
 
+    // the compositor takes the mode back when Settings quits unless it is told to keep it
+    if (_keepCompositor && CGBeginDisplayConfiguration(&config) == kCGErrorSuccess)
+        CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
     [self endModeConfirmation];
     if (m != nil && key != nil && pdsys_set(PDDisplayModePrefs, [key UTF8String], [value UTF8String]) != 0)
         [self setMessage:NSLocalizedString(@"The mode stays for this session. Keeping it after a restart needs an administrator.", @"")];
@@ -2079,6 +2196,7 @@ static NSDictionary *compositorMode(CGDisplayModeRef m)
     if (mode == nil || numberIn(mode, @"ID") == numberIn(current, @"ID"))
         return;
     [self endModeConfirmation];
+    [self setMessage:nil];
     if (![self switchDrmMode:numberIn(mode, @"ID")]) {
         [self setMessage:NSLocalizedString(@"The display did not accept that mode.", @"")];
         [self setNeedsDisplay:YES];
@@ -2109,6 +2227,20 @@ static NSDictionary *compositorMode(CGDisplayModeRef m)
     if (current == nil)
         current = [_drmModes firstObject];
     uint32_t cw = numberIn(current, @"Width"), ch = numberIn(current, @"Height"), cmhz = numberIn(current, @"RefreshMilliHz");
+    NSDictionary *brightnessRow = [self drmBrightnessRow];
+    if (_drmFixed) {
+        NSString *resolution = [NSString stringWithFormat:NSLocalizedString(@"%1$.0f × %2$.0f", @""), (double)cw, (double)ch];
+        y = [self card:@[
+            [self valueRow:NSLocalizedString(@"Display", @"") value:_displayIdentity ?: PDGraphics()],
+            [self valueRow:NSLocalizedString(@"Resolution", @"") value:resolution],
+            [self valueRow:NSLocalizedString(@"Refresh rate", @"") value:hzName(cmhz)],
+        ] at:y];
+        if (brightnessRow != nil)
+            y = [self card:@[brightnessRow] at:y];
+        if (_message != nil)
+            y = [self lead:_message at:y];
+        return [self drawFontSmoothingAt:y];
+    }
     NSSize native = preferred ? NSMakeSize(numberIn(preferred, @"Width"), numberIn(preferred, @"Height")) : NSZeroSize;
 
     for (NSDictionary *m in _drmModes) {
@@ -2156,18 +2288,33 @@ static NSDictionary *compositorMode(CGDisplayModeRef m)
         return best;
     };
 
-    NSMutableArray *rows = [NSMutableArray arrayWithObjects:
-        [self valueRow:NSLocalizedString(@"Display", @"") value:PDGraphics()],
-        [self popupRow:NSLocalizedString(@"Resolution", @"") items:sizeNames selected:sizeIndex pick:^(NSUInteger i) {
+    NSMutableArray *rows = [NSMutableArray arrayWithObject:
+        [self valueRow:NSLocalizedString(@"Display", @"") value:_displayIdentity ?: PDGraphics()]];
+    NSString *resolutionLabel = NSLocalizedString(@"Resolution", @"");
+    if ([sizes count] == 1) {
+        NSString *resolution = [NSString stringWithFormat:@"%u × %u", cw, ch];
+        [rows addObject:[self valueRow:resolutionLabel value:resolution]];
+    } else {
+        [rows addObject:[self popupRow:resolutionLabel items:sizeNames selected:sizeIndex pick:^(NSUInteger i) {
             [self applyDrmMode:find([sizes[i] sizeValue], 0) current:current];
-        }],
-        [self popupRow:NSLocalizedString(@"Refresh rate", @"") items:rateNames selected:rateIndex pick:^(NSUInteger i) {
+        }]];
+    }
+    NSString *refreshLabel = NSLocalizedString(@"Refresh rate", @"");
+    if ([rates count] == 1) {
+        [rows addObject:[self valueRow:refreshLabel value:hzName(cmhz)]];
+    } else {
+        [rows addObject:[self popupRow:refreshLabel items:rateNames selected:rateIndex pick:^(NSUInteger i) {
             [self applyDrmMode:find(NSMakeSize(cw, ch), [rates[i] unsignedIntValue]) current:current];
-        }], nil];
+        }]];
+    }
     // as on macOS: the new mode reverts by itself unless it is kept, in case the display shows nothing
+    if (brightnessRow != nil)
+        [rows addObject:brightnessRow];
     if (_keepMode != nil)
         [rows addObject:[self keepModeRow]];
     y = [self card:rows at:y];
+    if (_message != nil)
+        y = [self lead:_message at:y];
     return [self drawFontSmoothingAt:y];
 }
 
@@ -2237,7 +2384,7 @@ static NSDictionary *compositorMode(CGDisplayModeRef m)
 
     if (count == 0) {
         y = [self card:@[
-            [self valueRow:NSLocalizedString(@"Display", @"") value:PDGraphics()],
+            [self valueRow:NSLocalizedString(@"Display", @"") value:_displayIdentity ?: PDGraphics()],
             [self valueRow:NSLocalizedString(@"Resolution", @"") value:[NSString stringWithFormat:NSLocalizedString(@"%zu × %zu", @""), currentW, currentH]],
         ] at:y];
         return [self drawFontSmoothingAt:y];
@@ -2314,7 +2461,7 @@ static NSDictionary *compositorMode(CGDisplayModeRef m)
     ] at:y];
 
     NSMutableArray *rows = [NSMutableArray arrayWithObjects:
-        [self valueRow:NSLocalizedString(@"Display", @"") value:PDGraphics()],
+        [self valueRow:NSLocalizedString(@"Display", @"") value:_displayIdentity ?: PDGraphics()],
         [self popupRow:NSLocalizedString(@"Resolution", @"") items:sizeNames selected:sizeIndex pick:^(NSUInteger i) {
             apply(find([sizes[i] sizeValue], currentHz));
         }],
@@ -2565,7 +2712,57 @@ static NSDictionary *compositorMode(CGDisplayModeRef m)
         [rows addObject:[self valueRow:d[0] value:d[1]]];
     [rows addObject:[self pointerSpeedRow]];
     [rows addObject:[self keyboardLayoutRow]];
+    // off to fast and long to short, in steps of 15 ms, NSNull is the usual one
+    [rows addObject:[self stopRow:NSLocalizedString(@"Key repeat", @"") key:@"KeyRepeat" stops:@[ @300000, @12, @6, @4, @3, @2, [NSNull null], @1 ]]];
+    [rows addObject:[self stopRow:NSLocalizedString(@"Pause before a key repeats", @"") key:@"InitialKeyRepeat"
+                            stops:@[ @15, @25, [NSNull null], @45, @60, @80, @120 ]]];
     return [self card:rows at:y];
+}
+
+// a slider that is being held, its choice is written when it is let go
+static NSString *heldKey;
+static double heldValue;
+
+// a slider with a few places of its own, for a number in the global domain
+- (NSDictionary *)stopRow:(NSString *)label key:(NSString *)key stops:(NSArray *)stops
+{
+    double now = [PDGlobalPref(key) doubleValue], last = [stops count] - 1;
+    NSUInteger at = [stops indexOfObject:[NSNull null]];
+
+    // a number written elsewhere shows as the nearest place
+    for (NSUInteger i = 0; now > 0 && i < [stops count]; i++) {
+        if (stops[i] == [NSNull null])
+            continue;
+        if (stops[at] == [NSNull null] || fabs([stops[i] doubleValue] - now) < fabs([stops[at] doubleValue] - now))
+            at = i;
+    }
+    if ([heldKey isEqualToString:key])
+        at = heldValue;
+    return [self sliderRow:label value:at / last change:^(CGFloat v, BOOL dragging) {
+        heldKey = dragging ? key : nil;
+        heldValue = round(v * last);
+        if (!dragging)
+            PDSetKeyRepeat(key, stops[(NSUInteger)heldValue] == [NSNull null] ? nil : stops[(NSUInteger)heldValue]);
+        [self setNeedsDisplay:YES];
+    }];
+}
+
+// a slider for a number of the accessibility domain, the usual one is not written
+- (NSDictionary *)accessibilitySlider:(NSString *)label key:(NSString *)key from:(double)from to:(double)to step:(double)step usual:(double)usual
+{
+    double now = PDAccessibilityNumber(key) ?: usual;
+
+    if ([heldKey isEqualToString:key])
+        now = heldValue;
+    return [self sliderRow:label value:MIN(MAX((now - from) / (to - from), 0), 1) change:^(CGFloat v, BOOL dragging) {
+        double chosen = round((from + v * (to - from)) / step) * step;
+
+        heldKey = dragging ? key : nil;
+        heldValue = chosen;
+        if (!dragging)
+            PDSetAccessibilityNumber(key, fabs(chosen - usual) < step / 2 ? nil : @(chosen));
+        [self setNeedsDisplay:YES];
+    }];
 }
 
 // the speed while the knob is held, written to the file when it is let go
@@ -2711,6 +2908,64 @@ static double pointerSpeedHeld = 0;
     ] at:y];
 }
 
+- (NSDictionary *)accessibilityRow:(NSString *)label sub:(NSString *)sub key:(NSString *)key
+{
+    return [self switchRow:label sub:sub code:NO dot:nil on:PDAccessibilityEnabled(key) enabled:YES toggle:^(BOOL on) {
+        PDSetAccessibility(key, on);
+        [self setNeedsDisplay:YES];
+    }];
+}
+
+- (CGFloat)drawAccessibilityAt:(CGFloat)y
+{
+    BOOL contrast = PDAccessibilityEnabled(@"increaseContrast");
+
+    y = [self title:NSLocalizedString(@"Display", @"") at:y];
+    y = [self card:@[
+        [self accessibilityRow:NSLocalizedString(@"Increase contrast", @"") sub:NSLocalizedString(@"Controls have outlines and faint text is stronger", @"")
+                           key:@"increaseContrast"],
+        // contrast already makes everything solid
+        [self switchRow:NSLocalizedString(@"Reduce transparency", @"") sub:NSLocalizedString(@"Menus, the menu bar and the Dock are solid", @"") code:NO dot:nil
+                     on:contrast || PDAccessibilityEnabled(@"reduceTransparency") enabled:!contrast toggle:^(BOOL on) {
+            PDSetAccessibility(@"reduceTransparency", on);
+            [self setNeedsDisplay:YES];
+        }],
+        [self accessibilityRow:NSLocalizedString(@"Reduce motion", @"") sub:NSLocalizedString(@"Things change in place instead of moving", @"") key:@"reduceMotion"],
+        [self accessibilityRow:NSLocalizedString(@"Differentiate without colour", @"") sub:NSLocalizedString(@"Apps that support it add shapes to colours", @"")
+                           key:@"differentiateWithoutColor"],
+    ] at:y];
+
+    y = [self title:NSLocalizedString(@"Zoom", @"") at:y];
+    y = [self card:@[
+        [self accessibilityRow:NSLocalizedString(@"Zoom with the keyboard", @"")
+                           sub:NSLocalizedString(@"Option-Command-8 turns zoom on and off, Option-Command with = and - changes it", @"")
+                           key:@"closeViewHotkeysEnabled"],
+    ] at:y];
+
+    y = [self title:NSLocalizedString(@"Pointer", @"") at:y];
+    y = [self card:@[
+        [self accessibilitySlider:NSLocalizedString(@"Pointer size", @"") key:@"mouseDriverCursorSize" from:1 to:4 step:0.1 usual:1],
+    ] at:y];
+
+    NSMutableArray *keys = [NSMutableArray array];
+
+    [keys addObject:[self accessibilityRow:NSLocalizedString(@"Sticky keys", @"")
+                                       sub:NSLocalizedString(@"Press Shift, Control, Option or Command first and the other key after it, twice keeps it down", @"")
+                                       key:@"stickyKey"]];
+    [keys addObject:[self accessibilityRow:NSLocalizedString(@"Slow keys", @"") sub:NSLocalizedString(@"A key counts once it is held for a moment", @"")
+                                       key:@"slowKey"]];
+    if (PDAccessibilityEnabled(@"slowKey"))
+        [keys addObject:[self accessibilitySlider:NSLocalizedString(@"Time to hold a key", @"") key:@"slowKeyDelay" from:50 to:1000 step:50 usual:250]];
+    [keys addObject:[self switchRow:NSLocalizedString(@"Keyboard navigation", @"")
+                                sub:NSLocalizedString(@"Tab moves between controls, Control-F2 goes to the menu bar and Control-F3 to the Dock", @"")
+                               code:NO dot:nil on:PDKeyboardNavigation() enabled:YES toggle:^(BOOL on) {
+        PDSetKeyboardNavigation(on);
+        [self setNeedsDisplay:YES];
+    }]];
+    y = [self title:NSLocalizedString(@"Keyboard", @"") at:y];
+    return [self card:keys at:y];
+}
+
 - (CGFloat)drawPaneAt:(CGFloat)y
 {
     y += 18;
@@ -2720,6 +2975,8 @@ static double pointerSpeedHeld = 0;
         return [self drawWallpaperAt:y];
     if ([_pane isEqualToString:@"users"])
         return [self drawUsersAt:y];
+    if ([_pane isEqualToString:@"accessibility"])
+        return [self drawAccessibilityAt:y];
     if ([_pane isEqualToString:@"boot"])
         return [self drawBootAt:y];
     if ([_pane isEqualToString:@"services"])
@@ -2745,7 +3002,10 @@ static double pointerSpeedHeld = 0;
 
 - (NSRect)backRect
 {
-    return NSMakeRect(84, (TB_H - 22) / 2, 24, 22);
+    // right of the lights, or at the edge when a theme gives them a bar of their own
+    CGFloat x = ([[self window] styleMask] & NSFullSizeContentViewWindowMask) ? 84 : 10;
+
+    return NSMakeRect(x, (TB_H - 22) / 2, 24, 22);
 }
 
 - (NSRect)searchRect
@@ -2859,6 +3119,14 @@ static double pointerSpeedHeld = 0;
             [self setNeedsDisplay:YES];
         }];
     }
+    if (_focus >= 0 && _focus < [self focusCount] && [NSApp isFullKeyboardAccessEnabled] && [[self window] isKeyWindow]) {
+        NSRect r = NSInsetRect(((SettingsHit *)_hits[_focus])->rect, 1.5, 1.5);
+        NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:r xRadius:7 yRadius:7];
+
+        [[NSColor keyboardFocusIndicatorColor] setStroke];
+        [ring setLineWidth:3];
+        [ring stroke];
+    }
     [NSGraphicsContext restoreGraphicsState];
     [self drawToolbar];
     if (trace)
@@ -2921,11 +3189,70 @@ static double pointerSpeedHeld = 0;
     [self setNeedsDisplay:YES];
 }
 
+// the scroll bar is the last one when there is one, the keys scroll without it
+- (NSInteger)focusCount
+{
+    NSInteger count = [_hits count];
+
+    return count > 0 && NSMinX(((SettingsHit *)[_hits lastObject])->rect) == NSWidth([self bounds]) - 14 ? count - 1 : count;
+}
+
+// Tab, Space and the arrow keys on what is drawn here, NO for any other key
+- (BOOL)navigate:(NSEvent *)event
+{
+    NSString *chars = [event charactersIgnoringModifiers];
+    unichar c = [chars length] > 0 ? [chars characterAtIndex:0] : 0;
+    NSInteger count = [self focusCount];
+    SettingsHit *h = _focus >= 0 && _focus < count ? [[_hits[_focus] retain] autorelease] : nil;
+
+    if (![NSApp isFullKeyboardAccessEnabled] || ([event modifierFlags] & (NSCommandKeyMask | NSAlternateKeyMask | NSControlKeyMask)))
+        return NO;
+    if ((c == '\t' || c == NSBackTabCharacter) && count > 0) {
+        BOOL back = c == NSBackTabCharacter || ([event modifierFlags] & NSShiftKeyMask);
+        CGFloat top = TB_H + 8, bottom = NSHeight([self bounds]) - 8;
+        NSRect r;
+
+        _focus = h == nil ? (back ? count - 1 : 0) : (_focus + (back ? count - 1 : 1)) % count;
+        r = ((SettingsHit *)_hits[_focus])->rect;
+        if (NSMinY(r) < top)
+            _scroll = MAX(0, _scroll - (top - NSMinY(r)));
+        else if (NSMaxY(r) > bottom)
+            _scroll += NSMaxY(r) - bottom;
+        [self setNeedsDisplay:YES];
+        return YES;
+    }
+    if (h != nil && c == ' ' && NSIsEmptyRect(h->track)) {
+        NSPoint p = NSMakePoint(NSMidX(h->rect), NSMidY(h->rect));
+
+        // a press and a release, as the pointer would
+        h->block(p, YES);
+        h->block(p, NO);
+        return YES;
+    }
+    if (h != nil && !NSIsEmptyRect(h->track) && (c == NSLeftArrowFunctionKey || c == NSRightArrowFunctionKey)) {
+        // the smallest step that moves a slider with a few places
+        CGFloat v = MIN(MAX(h->value + (c == NSRightArrowFunctionKey ? 0.09 : -0.09), 0), 1);
+
+        h->block(NSMakePoint(NSMinX(h->track) + v * NSWidth(h->track), NSMidY(h->track)), NO);
+        return YES;
+    }
+    if (c == 27 && [_history count] > 0) {
+        [self goBack:nil];
+        return YES;
+    }
+    return NO;
+}
+
 - (void)keyDown:(NSEvent *)event
 {
     NSString *chars = [event characters];
     unichar c = [chars length] > 0 ? [chars characterAtIndex:0] : 0;
 
+    // Tab leaves the search field and keeps what it found
+    if ((!_searchActive || c == '\t' || c == NSBackTabCharacter) && [self navigate:event]) {
+        _searchActive = NO;
+        return;
+    }
     if (!_searchActive || ([event modifierFlags] & NSCommandKeyMask)) {
         [super keyDown:event];
         return;

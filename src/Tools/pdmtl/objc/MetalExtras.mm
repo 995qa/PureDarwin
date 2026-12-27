@@ -358,23 +358,23 @@ static size_t constantBytes(NSUInteger type) {
 }
 @end
 
-@interface MTLBufferLayoutDescriptor2 : NSObject <NSCopying>
+@interface MTLBufferLayoutDescriptor : NSObject <NSCopying>
 @property(nonatomic) NSUInteger stride, stepFunction, stepRate;
 @end
-@implementation MTLBufferLayoutDescriptor2
+@implementation MTLBufferLayoutDescriptor
 - (id)copyWithZone:(NSZone *)zone {
-  MTLBufferLayoutDescriptor2 *c = [[[self class] allocWithZone:zone] init];
+  MTLBufferLayoutDescriptor *c = [[[self class] allocWithZone:zone] init];
   c.stride = _stride, c.stepFunction = _stepFunction, c.stepRate = _stepRate;
   return c;
 }
 @end
 
-@interface MTLAttributeDescriptor2 : NSObject <NSCopying>
+@interface MTLAttributeDescriptor : NSObject <NSCopying>
 @property(nonatomic) NSUInteger format, offset, bufferIndex;
 @end
-@implementation MTLAttributeDescriptor2
+@implementation MTLAttributeDescriptor
 - (id)copyWithZone:(NSZone *)zone {
-  MTLAttributeDescriptor2 *c = [[[self class] allocWithZone:zone] init];
+  MTLAttributeDescriptor *c = [[[self class] allocWithZone:zone] init];
   c.format = _format, c.offset = _offset, c.bufferIndex = _bufferIndex;
   return c;
 }
@@ -402,8 +402,8 @@ static size_t constantBytes(NSUInteger type) {
 - (void)reset {
   [_layouts release];
   [_attributes release];
-  _layouts = [[PDDescriptorArray alloc] initWithClass:[MTLBufferLayoutDescriptor2 class]];
-  _attributes = [[PDDescriptorArray alloc] initWithClass:[MTLAttributeDescriptor2 class]];
+  _layouts = [[PDDescriptorArray alloc] initWithClass:[MTLBufferLayoutDescriptor class]];
+  _attributes = [[PDDescriptorArray alloc] initWithClass:[MTLAttributeDescriptor class]];
   _indexType = 0, _indexBufferIndex = 0;
 }
 - (void)dealloc {
@@ -432,6 +432,7 @@ static size_t constantBytes(NSUInteger type) {
 #import <Metal/MTLDeviceInternal.h>
 #import <Metal/MTLComputePipeline.h>
 #import <Metal/MTLRenderPipeline.h>
+#include <indium/pd-arguments.hpp>
 #include <indium/pd-sync.hpp>
 #include <mach/mach_time.h>
 #include <IOKit/IOKitLib.h>
@@ -440,6 +441,13 @@ static size_t constantBytes(NSUInteger type) {
 #include <vector>
 
 typedef void (^PDSharedEventNotificationBlock)(id event, uint64_t value);
+
+namespace IndiumPD {
+__attribute__((visibility("hidden"))) void pushSurfaces(const std::weak_ptr<Indium::CommandBuffer> &commandBuffer);
+__attribute__((visibility("hidden"))) extern void (*surfacesWritten)(void);
+__attribute__((visibility("hidden"))) void addWait(std::shared_ptr<Indium::CommandBuffer> commandBuffer, std::function<bool()> ready);
+__attribute__((visibility("hidden"))) void eventSignaled();
+}
 
 @interface PDEvent : NSObject {
 @public
@@ -486,6 +494,7 @@ typedef void (^PDSharedEventNotificationBlock)(id event, uint64_t value);
     }
   }
   _cv.notify_all();
+  IndiumPD::eventSignaled();
   for (auto &n: due) {
     PDSharedEventNotificationBlock block = n.second.second;
     [self retain];
@@ -590,21 +599,41 @@ typedef void (^PDSharedEventNotificationBlock)(id event, uint64_t value);
 }
 @end
 
+namespace IndiumPD {
+  __attribute__((visibility("hidden"))) double commandTime(std::shared_ptr<Indium::CommandBuffer> commandBuffer, bool gpu, bool end);
+}
+
 @implementation MTLCommandBufferInternal (PDEvents)
+// Qt Quick reads these after every frame
+- (CFTimeInterval)GPUStartTime {
+  return IndiumPD::commandTime(self.indiumCommandBuffer, true, false);
+}
+- (CFTimeInterval)GPUEndTime {
+  return IndiumPD::commandTime(self.indiumCommandBuffer, true, true);
+}
+- (CFTimeInterval)kernelStartTime {
+  return IndiumPD::commandTime(self.indiumCommandBuffer, false, false);
+}
+- (CFTimeInterval)kernelEndTime {
+  return IndiumPD::commandTime(self.indiumCommandBuffer, false, true);
+}
 - (void)encodeSignalEvent:(PDEvent *)event value:(uint64_t)value {
   [event retain];
   // the CPU may be watching: what the work before the signal wrote has to be there when it sees the value
-  IndiumPD::addStep(self.indiumCommandBuffer, [event, value] {
+  std::weak_ptr<Indium::CommandBuffer> weak = self.indiumCommandBuffer;
+  IndiumPD::addStep(self.indiumCommandBuffer, [event, value, weak] {
     IndiumPD::finishSubmitted();
+    IndiumPD::pushSurfaces(weak);
     [event signalValue:value];
     [event release];
   });
 }
 - (void)encodeWaitForEvent:(PDEvent *)event value:(uint64_t)value {
-  [event retain];
-  IndiumPD::addStep(self.indiumCommandBuffer, [event, value] {
-    [event waitForValue:value timeoutMS:UINT64_MAX];
-    [event release];
+  // other queues of the device go on while this one waits, one of them may send the signal
+  std::shared_ptr<PDEvent> held([event retain], [](PDEvent *e) { [e release]; });
+  IndiumPD::addWait(self.indiumCommandBuffer, [held, value] {
+    std::lock_guard<std::mutex> lock(held.get()->_mu);
+    return held.get()->_value >= value;
   });
 }
 - (void)addScheduledHandler:(void (^)(id<MTLCommandBuffer>))block {
@@ -629,6 +658,9 @@ typedef void (^PDSharedEventNotificationBlock)(id event, uint64_t value);
 }
 - (id)logs {
   return nil;
+}
+- (BOOL)retainedReferences {
+  return YES;
 }
 @end
 
@@ -662,6 +694,68 @@ typedef void (^PDSharedEventNotificationBlock)(id event, uint64_t value);
 PD_FENCES(MTLComputeCommandEncoderInternal)
 PD_FENCES(MTLBlitCommandEncoderInternal)
 PD_FENCES(MTLRenderCommandEncoderInternal)
+
+// a range of slots is each slot in turn, a NULL entry clears its slot
+#define PD_RANGES(cls, stage)                                                                                \
+  @implementation cls (PDRanges##stage)                                                                      \
+  -(void)set##stage##Textures : (const id<MTLTexture> *)textures withRange : (NSRange)range {                \
+    for (NSUInteger i = 0; i < range.length; i++)                                                            \
+      [self set##stage##Texture:textures[i] atIndex:range.location + i];                                     \
+  }                                                                                                          \
+  -(void)set##stage##SamplerStates : (const id<MTLSamplerState> *)samplers withRange : (NSRange)range {      \
+    for (NSUInteger i = 0; i < range.length; i++)                                                            \
+      [self set##stage##SamplerState:samplers[i] atIndex:range.location + i];                                \
+  }                                                                                                          \
+  @end
+
+PD_RANGES(MTLRenderCommandEncoderInternal, Vertex)
+PD_RANGES(MTLRenderCommandEncoderInternal, Fragment)
+PD_RANGES(MTLComputeCommandEncoderInternal, )
+
+@implementation MTLRenderCommandEncoderInternal (PDHeaps)
+- (void)useHeap:(id)heap stages:(NSUInteger)stages {
+  (void)heap, (void)stages;
+}
+- (void)useHeaps:(const id *)heaps count:(NSUInteger)count {
+  (void)heaps, (void)count;
+}
+- (void)useHeaps:(const id *)heaps count:(NSUInteger)count stages:(NSUInteger)stages {
+  (void)heaps, (void)count, (void)stages;
+}
+@end
+
+// the executor puts a barrier after every draw
+@implementation MTLRenderCommandEncoderInternal (PDBarriers)
+- (void)memoryBarrierWithScope:(NSUInteger)scope afterStages:(NSUInteger)after beforeStages:(NSUInteger)before {
+  (void)scope, (void)after, (void)before;
+}
+- (void)memoryBarrierWithResources:(const id *)resources count:(NSUInteger)count afterStages:(NSUInteger)after beforeStages:(NSUInteger)before {
+  (void)resources, (void)count, (void)after, (void)before;
+}
+@end
+
+// dispatches run one after another, in a concurrent encoder too, so each already sees what the one before wrote
+@implementation MTLComputeCommandEncoderInternal (PDBarriers)
+- (void)useHeaps:(const id *)heaps count:(NSUInteger)count {
+  (void)heaps, (void)count;
+}
+- (void)memoryBarrierWithScope:(NSUInteger)scope {
+  (void)scope;
+}
+- (void)memoryBarrierWithResources:(const id *)resources count:(NSUInteger)count {
+  (void)resources, (void)count;
+}
+@end
+
+// textures have one layout here, there is nothing to rearrange for either side
+@implementation MTLBlitCommandEncoderInternal (PDLayouts)
+- (void)optimizeContentsForGPUAccess:(id)texture {
+  (void)texture;
+}
+- (void)optimizeContentsForCPUAccess:(id)texture {
+  (void)texture;
+}
+@end
 
 @implementation MTLRenderCommandEncoderInternal (PDStages)
 - (void)updateFence:(id)fence afterStages:(NSUInteger)stages {
@@ -1052,6 +1146,13 @@ static id pdDefaultCaptureScope;
 }
 @end
 
+// the samples that pass in the draws after it, added up at offset in the pass's visibilityResultBuffer
+@implementation MTLRenderCommandEncoderInternal (PDVisibility)
+- (void)setVisibilityResultMode:(NSUInteger)mode offset:(NSUInteger)offset {
+  self.encoder->setVisibilityResultMode(static_cast<Indium::VisibilityResultMode>(mode), offset);
+}
+@end
+
 // store actions given at the end of a pass (MTLStoreActionUnknown in its descriptor). Options only matter to
 // custom sample positions, which this device has none of
 @implementation MTLRenderCommandEncoderInternal (PDStoreActions)
@@ -1283,7 +1384,11 @@ static NSUInteger pdAlignUp(NSUInteger n, NSUInteger a) {
 @end
 
 // IOSurface-backed textures: the arena copy is refreshed when the surface seed moves and written back after a GPU write
+#include <chrono>
+#include <condition_variable>
 #include <dlfcn.h>
+#include <mutex>
+#include <unordered_map>
 
 typedef struct PDSurfaceFns {
   void *(*retain)(void *);
@@ -1291,6 +1396,7 @@ typedef struct PDSurfaceFns {
   int (*lock)(void *, uint32_t, uint32_t *);
   int (*unlock)(void *, uint32_t, uint32_t *);
   uint32_t (*seed)(void *);
+  uint32_t (*surfaceID)(void *);
   size_t (*planeCount)(void *);
   void *(*base)(void *);
   size_t (*bpr)(void *);
@@ -1312,6 +1418,7 @@ static const PDSurfaceFns *pdSurfaceFns(void) {
     f.lock = (int (*)(void *, uint32_t, uint32_t *))dlsym(h, "IOSurfaceLock");
     f.unlock = (int (*)(void *, uint32_t, uint32_t *))dlsym(h, "IOSurfaceUnlock");
     f.seed = (uint32_t (*)(void *))dlsym(h, "IOSurfaceGetSeed");
+    f.surfaceID = (uint32_t (*)(void *))dlsym(h, "IOSurfaceGetID");
     f.planeCount = (size_t (*)(void *))dlsym(h, "IOSurfaceGetPlaneCount");
     f.base = (void *(*)(void *))dlsym(h, "IOSurfaceGetBaseAddress");
     f.bpr = (size_t (*)(void *))dlsym(h, "IOSurfaceGetBytesPerRow");
@@ -1319,7 +1426,7 @@ static const PDSurfaceFns *pdSurfaceFns(void) {
     f.planeBase = (void *(*)(void *, size_t))dlsym(h, "IOSurfaceGetBaseAddressOfPlane");
     f.planeBpr = (size_t (*)(void *, size_t))dlsym(h, "IOSurfaceGetBytesPerRowOfPlane");
     f.planeHeight = (size_t (*)(void *, size_t))dlsym(h, "IOSurfaceGetHeightOfPlane");
-    ok = f.retain && f.release && f.lock && f.unlock && f.seed && f.planeCount && f.base && f.bpr && f.height &&
+    ok = f.retain && f.release && f.lock && f.unlock && f.seed && f.surfaceID && f.planeCount && f.base && f.bpr && f.height &&
          f.planeBase && f.planeBpr && f.planeHeight;
   });
   return ok ? &f : NULL;
@@ -1339,6 +1446,11 @@ static const PDSurfaceFns *pdSurfaceFns(void) {
 @end
 
 namespace {
+// surfaces that committed command buffers have still to write, by id, with how many
+std::mutex pdSurfaceWritesLock;
+std::condition_variable pdSurfaceWritten;
+std::unordered_map<uint32_t, int> pdSurfaceWrites;
+
 struct PDSurfaceState {
   const PDSurfaceFns *f;
   void *surface;
@@ -1368,11 +1480,24 @@ struct PDSurfaceState {
 };
 }
 
+// QuartzCore is found at run time, a program that shows no layers has not loaded it
+@interface NSObject (PDSurfacesWritten)
++ (void)_surfacesWritten;
+@end
+
+static void tellLayers(void) {
+  static Class context;
+  if (!context) context = objc_getClass("CALayerContext");
+  if ([context respondsToSelector:@selector(_surfacesWritten)]) [context _surfacesWritten];
+}
+
 @implementation MTLDeviceInternal (PDSurfaces)
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor iosurface:(struct __IOSurface *)iosurface
                                      plane:(NSUInteger)plane {
   const PDSurfaceFns *f = pdSurfaceFns();
   if (!f || !iosurface) return nil;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ IndiumPD::surfacesWritten = tellLayers; });
   size_t planes = f->planeCount(iosurface);
   if ((planes == 0 && plane != 0) || (planes != 0 && plane >= planes)) return nil;
   MTLTextureInternal *t = (MTLTextureInternal *)[self newTextureWithDescriptor:descriptor];
@@ -1389,6 +1514,18 @@ struct PDSurfaceState {
     state->f->unlock(state->surface, 1, NULL);
     state->seen = seed;
     return true;
+  };
+  link->begin = [state] {
+    std::lock_guard<std::mutex> lock(pdSurfaceWritesLock);
+    pdSurfaceWrites[state->f->surfaceID(state->surface)]++;
+  };
+  link->end = [state] {
+    {
+      std::lock_guard<std::mutex> lock(pdSurfaceWritesLock);
+      auto it = pdSurfaceWrites.find(state->f->surfaceID(state->surface));
+      if (it != pdSurfaceWrites.end() && --it->second <= 0) pdSurfaceWrites.erase(it);
+    }
+    pdSurfaceWritten.notify_all();
   };
   link->push = [state](const uint8_t *bytes, size_t bpr) {
     state->f->lock(state->surface, 0, NULL);
@@ -1407,6 +1544,16 @@ struct PDSurfaceState {
   objc_setAssociatedObject(t, &pdSurfaceKey, holder, OBJC_ASSOCIATION_RETAIN);
   [holder release];
   return t;
+}
+
+// Core Animation asks before it draws a surface, which has the committed work in it only once that has run.
+// Work can wait for something the caller does later, so this gives up after a second
++ (void)_pdWaitForSurfaceWrites:(struct __IOSurface *)iosurface {
+  const PDSurfaceFns *f = pdSurfaceFns();
+  if (!f || !iosurface) return;
+  uint32_t surfaceID = f->surfaceID(iosurface);
+  std::unique_lock<std::mutex> lock(pdSurfaceWritesLock);
+  pdSurfaceWritten.wait_for(lock, std::chrono::seconds(1), [&] { return pdSurfaceWrites.count(surfaceID) == 0; });
 }
 @end
 
@@ -1500,6 +1647,182 @@ static char pdFunctionConstantsKey;
 }
 @end
 
+// argument encoders: the layout is the shader struct's own, 8 bytes for each resource and constants as they are. The
+// data type numbers are metal-cpp's (Apache-2.0)
+struct PDArgument {
+  IndiumPD::ArgumentKind kind;
+  size_t index, offset, size, count;
+};
+
+// a constant's size and alignment in a Metal struct: three lanes take the room of four, a matrix is its columns
+static bool dataTypeLayout(NSUInteger type, size_t *size, size_t *align) {
+  static const struct { NSUInteger first, bytes; } scalars[] = {
+    { 3, 4 }, { 16, 2 }, { 29, 4 }, { 33, 4 }, { 37, 2 }, { 41, 2 }, { 45, 1 }, { 49, 1 }, { 53, 1 }, { 81, 8 }, { 85, 8 }, { 121, 2 },
+  };
+  NSUInteger lanes = 0, columns = 1, bytes = 0;
+
+  if ((type >= 7 && type <= 15) || (type >= 20 && type <= 28)) {
+    NSUInteger k = type - (type <= 15 ? 7 : 20);
+    columns = k / 3 + 2, lanes = k % 3 + 2, bytes = type <= 15 ? 4 : 2;
+  } else {
+    for (auto &s : scalars)
+      if (type >= s.first && type < s.first + 4)
+        lanes = type - s.first + 1, bytes = s.bytes;
+  }
+  if (!lanes)
+    return false;
+  *align = bytes * (lanes == 3 ? 4 : lanes);
+  *size = *align * columns;
+  return true;
+}
+
+@protocol MTLArgumentEncoder <NSObject>
+@property(readonly) id<MTLDevice> device;
+@property(copy, atomic) NSString *label;
+@property(readonly) NSUInteger encodedLength, alignment;
+- (void)setArgumentBuffer:(id<MTLBuffer>)argumentBuffer offset:(NSUInteger)offset;
+- (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index;
+- (void)setTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index;
+- (void)setSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index;
+- (void *)constantDataAtIndex:(NSUInteger)index;
+@end
+
+@interface PDArgumentEncoder : NSObject <MTLArgumentEncoder> {
+@public
+  std::vector<PDArgument> _arguments;
+  id<MTLBuffer> _target;
+  NSUInteger _offset;
+}
+@property(retain) id<MTLDevice> device;
+@property(copy, atomic) NSString *label;
+@property NSUInteger encodedLength, alignment;
+@end
+
+@implementation PDArgumentEncoder
+- (void)dealloc {
+  [_target release];
+  [_device release];
+  [_label release];
+  [super dealloc];
+}
+- (void)setArgumentBuffer:(id<MTLBuffer>)argumentBuffer offset:(NSUInteger)offset {
+  id old = _target;
+  _target = [argumentBuffer retain], _offset = offset;
+  [old release];
+}
+- (void)setArgumentBuffer:(id<MTLBuffer>)argumentBuffer startOffset:(NSUInteger)startOffset arrayElement:(NSUInteger)arrayElement {
+  [self setArgumentBuffer:argumentBuffer offset:startOffset + arrayElement * _encodedLength];
+}
+// where the argument with this index goes, NULL when there is none of that kind or no room for it
+- (void *)slot:(NSUInteger)index kind:(IndiumPD::ArgumentKind)kind {
+  static const char *const names[] = { "buffer", "texture", "sampler", "constant" };
+  for (auto &a : _arguments) {
+    if (index < a.index || index >= a.index + (a.count ? a.count : 1) || a.kind != kind) continue;
+    size_t at = _offset + a.offset + (index - a.index) * a.size;
+    if (at + a.size > _target.length) break;
+    return (char *)_target.contents + at;
+  }
+  NSLog(@"Metal: argument encoder %p has no %s %lu in its buffer of %lu bytes", self, names[(int)kind], (unsigned long)index,
+        (unsigned long)_target.length);
+  return NULL;
+}
+- (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
+  if (uint64_t *at = (uint64_t *)[self slot:index kind:IndiumPD::ArgumentKind::buffer])
+    *at = buffer ? IndiumPD::argumentWord(((MTLBufferInternal *)buffer).buffer, offset) : 0;
+}
+- (void)setBuffers:(const id<MTLBuffer> *)buffers offsets:(const NSUInteger *)offsets withRange:(NSRange)range {
+  for (NSUInteger i = 0; i < range.length; i++)
+    [self setBuffer:buffers[i] offset:offsets[i] atIndex:range.location + i];
+}
+- (void)setTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index {
+  if (uint64_t *at = (uint64_t *)[self slot:index kind:IndiumPD::ArgumentKind::texture])
+    *at = texture ? IndiumPD::argumentWord(((MTLTextureInternal *)texture).texture) : 0;
+}
+- (void)setTextures:(const id<MTLTexture> *)textures withRange:(NSRange)range {
+  for (NSUInteger i = 0; i < range.length; i++)
+    [self setTexture:textures[i] atIndex:range.location + i];
+}
+- (void)setSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index {
+  if (uint64_t *at = (uint64_t *)[self slot:index kind:IndiumPD::ArgumentKind::sampler])
+    *at = sampler ? IndiumPD::argumentWord(((MTLSamplerStateInternal *)sampler).state) : 0;
+}
+- (void)setSamplerStates:(const id<MTLSamplerState> *)samplers withRange:(NSRange)range {
+  for (NSUInteger i = 0; i < range.length; i++)
+    [self setSamplerState:samplers[i] atIndex:range.location + i];
+}
+- (void *)constantDataAtIndex:(NSUInteger)index {
+  return [self slot:index kind:IndiumPD::ArgumentKind::constant];
+}
+// a tier 1 device has no argument buffers inside argument buffers
+- (id<MTLArgumentEncoder>)newArgumentEncoderForBufferAtIndex:(NSUInteger)index {
+  NSLog(@"Metal: argument %lu is no argument buffer of its own, tier 1 has none", (unsigned long)index);
+  return nil;
+}
+@end
+
+@implementation MTLDeviceInternal (PDArguments)
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray<MTLArgumentDescriptor *> *)arguments {
+  PDArgumentEncoder *e = [[PDArgumentEncoder alloc] init];
+  size_t at = 0, most = 1;
+
+  // members lie in the order of their ids, whatever the order of the array
+  arguments = [arguments sortedArrayUsingComparator:^NSComparisonResult(MTLArgumentDescriptor *a, MTLArgumentDescriptor *b) {
+    return a.index < b.index ? NSOrderedAscending : a.index > b.index ? NSOrderedDescending : NSOrderedSame;
+  }];
+  for (MTLArgumentDescriptor *d in arguments) {
+    IndiumPD::ArgumentKind kind = IndiumPD::ArgumentKind::constant;
+    size_t size = 8, align = 8;
+
+    if (d.dataType == 60) kind = IndiumPD::ArgumentKind::buffer;
+    else if (d.dataType == 58) kind = IndiumPD::ArgumentKind::texture;
+    else if (d.dataType == 59) kind = IndiumPD::ArgumentKind::sampler;
+    else if (!dataTypeLayout(d.dataType, &size, &align)) {
+      NSLog(@"Metal: argument %lu has data type %lu, which argument buffers here do not hold", (unsigned long)d.index,
+            (unsigned long)d.dataType);
+      [e release];
+      return nil;
+    }
+    if (kind == IndiumPD::ArgumentKind::constant && d.constantBlockAlignment > align) align = d.constantBlockAlignment;
+    at = (at + align - 1) / align * align;
+    e->_arguments.push_back({ kind, d.index, at, size, d.arrayLength });
+    at += size * (d.arrayLength ? d.arrayLength : 1);
+    most = MAX(most, align);
+  }
+  if (e->_arguments.empty()) {
+    [e release];
+    return nil;
+  }
+  e.device = self, e.alignment = most;
+  e.encodedLength = (at + most - 1) / most * most;
+  return e;
+}
+@end
+
+@implementation MTLFunctionInternal (PDArguments)
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex {
+  size_t size = 0, align = 0;
+  auto members = IndiumPD::argumentMembers(self.function, bufferIndex, size, align);
+  bool resources = false;
+
+  for (auto &m : members)
+    resources |= m.kind != IndiumPD::ArgumentKind::constant;
+  if (!resources) {
+    NSLog(@"Metal: %@ has no argument buffer at index %lu", self.name, (unsigned long)bufferIndex);
+    return nil;
+  }
+  PDArgumentEncoder *e = [[PDArgumentEncoder alloc] init];
+  for (auto &m : members)
+    e->_arguments.push_back({ m.kind, m.index, m.offset, m.size, m.count });
+  e.device = self.device, e.encodedLength = size, e.alignment = align;
+  return e;
+}
+// reflection describes the argument to tools, PD has none to give
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex reflection:(id *)reflection {
+  if (reflection) *reflection = nil;
+  return [self newArgumentEncoderWithBufferIndex:bufferIndex];
+}
+@end
+
 // queue, log state and indirect command buffer descriptors: plain property holders, the device ignores log states
 @interface MTLCommandQueueDescriptor : NSObject <NSCopying>
 @property(nonatomic) NSUInteger maxCommandBufferCount;
@@ -1557,26 +1880,8 @@ static char pdFunctionConstantsKey;
 
 
 // ---- the compile service: a sandboxed process may not run mslc itself, mtlcompilerd does it for it ----
-// the messages match mslc/mtlcompilerd.h
-#include <mach/mach.h>
+#include "mtlcompilerd.h"
 #include <servers/bootstrap.h>
-
-namespace {
-struct CompilerRequest {
-  mach_msg_header_t head;
-  mach_msg_body_t body;
-  mach_msg_ool_descriptor_t payload;
-  uint32_t sourceLength;
-  uint32_t macrosLength;
-};
-struct CompilerReply {
-  mach_msg_header_t head;
-  mach_msg_body_t body;
-  mach_msg_ool_descriptor_t data;
-  kern_return_t result;
-  mach_msg_trailer_t trailer;
-};
-}
 
 // libxpc's lookup of a service by its XPC name, the flag marks the lookup for the sandbox's xpc-service-name filters
 extern "C" kern_return_t bootstrap_look_up2(mach_port_t bp, const char *name, mach_port_t *sp, pid_t target_pid, uint64_t flags);
@@ -1591,7 +1896,7 @@ NSData *PDMetalCompileViaService(NSString *source, NSDictionary *macros, NSStrin
   *reachable = NO;
   *log = nil;
   // an XPC service lookup, which a sandbox profile grants with xpc-service-name
-  if (bootstrap_look_up2(bootstrap_port, "com.apple.MTLCompilerService", &service, 0, PD_BOOTSTRAP_XPC_SERVICE) != KERN_SUCCESS)
+  if (bootstrap_look_up2(bootstrap_port, MTLCOMPILERD_SERVICE, &service, 0, PD_BOOTSTRAP_XPC_SERVICE) != KERN_SUCCESS)
     return nil;
   *reachable = YES;
   for (NSString *name in [[macros allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
@@ -1601,11 +1906,10 @@ NSData *PDMetalCompileViaService(NSString *source, NSDictionary *macros, NSStrin
   }
   NSData *src = [(source ?: @"") dataUsingEncoding:NSUTF8StringEncoding];
   NSData *mac = [defines dataUsingEncoding:NSUTF8StringEncoding];
-  vm_size_t size = src.length + mac.length;
-  vm_address_t buffer = 0;
+  NSUInteger size = src.length + mac.length;
 
-  if (!size || vm_allocate(mach_task_self(), &buffer, size, VM_FLAGS_ANYWHERE) != KERN_SUCCESS || mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &reply) != KERN_SUCCESS) {
-    *log = @"mtlcompilerd: out of ports or memory";
+  if (!size || size > UINT32_MAX || mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &reply) != KERN_SUCCESS) {
+    *log = @"mtlcompilerd: invalid source length or out of ports";
     mach_port_deallocate(mach_task_self(), service);
     return nil;
   }
@@ -1616,55 +1920,60 @@ NSData *PDMetalCompileViaService(NSString *source, NSDictionary *macros, NSStrin
   @synchronized([NSData class]) {
     if (NSString *known = failures[request]) {
       *log = known;
-      vm_deallocate(mach_task_self(), buffer, size);
       mach_port_mod_refs(mach_task_self(), reply, MACH_PORT_RIGHT_RECEIVE, -1);
       mach_port_deallocate(mach_task_self(), service);
       return nil;
     }
   }
-  memcpy((void *)buffer, src.bytes, src.length);
-  memcpy((char *)buffer + src.length, mac.bytes, mac.length);
-
   union {
-    CompilerRequest request;
-    CompilerReply reply;
+    struct mtlcompilerd_request request;
+    struct mtlcompilerd_reply reply;
     uint8_t space[256];
   } m;
   memset(&m, 0, sizeof(m));
   m.request.head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE) | MACH_MSGH_BITS_COMPLEX;
-  m.request.head.msgh_size = sizeof(CompilerRequest);
+  m.request.head.msgh_size = offsetof(struct mtlcompilerd_request, trailer);
   m.request.head.msgh_remote_port = service;
   m.request.head.msgh_local_port = reply;
-  m.request.head.msgh_id = 0x4d544301;
+  m.request.head.msgh_id = MTLCOMPILERD_COMPILE;
   m.request.body.msgh_descriptor_count = 1;
-  m.request.payload.address = (void *)buffer;
+  m.request.payload.address = (void *)request.bytes;
   m.request.payload.size = (mach_msg_size_t)size;
-  m.request.payload.deallocate = TRUE;
-  m.request.payload.copy = MACH_MSG_VIRTUAL_COPY;
+  m.request.payload.copy = MACH_MSG_PHYSICAL_COPY;
   m.request.payload.type = MACH_MSG_OOL_DESCRIPTOR;
-  m.request.sourceLength = (uint32_t)src.length;
-  m.request.macrosLength = (uint32_t)mac.length;
+  m.request.source_length = (uint32_t)src.length;
+  m.request.macros_length = (uint32_t)mac.length;
 
   NSData *result = nil;
-  kern_return_t kr = mach_msg(&m.request.head, MACH_SEND_MSG | MACH_RCV_MSG, sizeof(CompilerRequest), sizeof(m), reply, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+  kern_return_t kr = mach_msg(&m.request.head, MACH_SEND_MSG | MACH_RCV_MSG,
+      m.request.head.msgh_size, sizeof(m), reply, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
   if (kr != KERN_SUCCESS) {
     *log = [NSString stringWithFormat:@"mtlcompilerd: mach_msg failed (%x)", kr];
-  } else if (m.reply.head.msgh_id != 0x4d544301 + 100 || m.reply.body.msgh_descriptor_count != 1) {
+  } else if (m.reply.head.msgh_id != MTLCOMPILERD_COMPILE + 100 ||
+      m.reply.head.msgh_size != offsetof(struct mtlcompilerd_reply, trailer) ||
+      !(m.reply.head.msgh_bits & MACH_MSGH_BITS_COMPLEX) ||
+      m.reply.body.msgh_descriptor_count != 1 || m.reply.data.type != MACH_MSG_OOL_DESCRIPTOR) {
     *log = @"mtlcompilerd: unexpected reply";
+    mach_msg_destroy(&m.reply.head);
   } else {
-    NSData *data = m.reply.data.address ? [NSData dataWithBytes:m.reply.data.address length:m.reply.data.size] : [NSData data];
-    if (m.reply.data.address)
-      vm_deallocate(mach_task_self(), (vm_address_t)m.reply.data.address, m.reply.data.size);
-    if (m.reply.result == KERN_SUCCESS)
-      result = data;
-    else {
-      *log = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease] ?: @"mtlcompilerd: compile failed";
+    if (m.reply.result == KERN_SUCCESS) {
+      if (mtlcompilerd_valid_library(m.reply.data.address, m.reply.data.size))
+        result = [NSData dataWithBytes:m.reply.data.address length:m.reply.data.size];
+      else
+        *log = [NSString stringWithFormat:@"mtlcompilerd: invalid metallib in Mach reply (%u bytes)", m.reply.data.size];
+    } else {
+      *log = m.reply.data.address ?
+        [[[NSString alloc] initWithBytes:m.reply.data.address length:m.reply.data.size encoding:NSUTF8StringEncoding] autorelease] : nil;
+      if (![*log length])
+        *log = [NSString stringWithFormat:@"mtlcompilerd: compile failed (%x)", m.reply.result];
       @synchronized([NSData class]) {
         if (!failures)
           failures = [[NSMutableDictionary alloc] init];
         failures[request] = *log;
       }
     }
+    if (m.reply.data.address)
+      vm_deallocate(mach_task_self(), (vm_address_t)m.reply.data.address, m.reply.data.size);
   }
   mach_port_mod_refs(mach_task_self(), reply, MACH_PORT_RIGHT_RECEIVE, -1);
   mach_port_deallocate(mach_task_self(), service);

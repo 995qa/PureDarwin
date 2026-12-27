@@ -13,7 +13,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 NS_ASSUME_NONNULL_BEGIN
 
 
-typedef enum {
+typedef enum : NSUInteger {
     NSNoTitle,
     NSAboveTop,
     NSAtTop,
@@ -23,7 +23,7 @@ typedef enum {
     NSBelowBottom,
 } NSTitlePosition;
 
-typedef enum {
+typedef enum : NSUInteger {
     NSBoxPrimary,
     NSBoxSecondary,
     NSBoxSeparator,
@@ -39,6 +39,7 @@ typedef enum {
     NSSize _contentViewMargins;
     BOOL _isTransparent;
     id _customData;
+    NSView *_contentView; // not retained, a subview
 }
 
 - (NSBoxType)boxType;

@@ -11,6 +11,10 @@
 #import <Foundation/NSNumber.h>
 #import <Foundation/NSError.h>
 #import <Foundation/FoundationErrors.h>
+#import <Foundation/NSFileManager.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <CoreFoundation/CFURL.h>
 #include <CoreFoundation/ForFoundationOnly.h>
@@ -426,18 +430,170 @@ static inline id __NSAutoreleaseCF(CFTypeRef cf) {
     return [self isFileURL] ? self : nil;
 }
 
-+ (instancetype)fileURLWithPath:(NSString *)path isDirectory:(BOOL)isDir relativeToURL:(nullable NSURL *)baseURL {
-    if (path == nil) return nil;
-    NSString *full = path;
-    if (baseURL != nil && ![path hasPrefix:@"/"]) {
-        NSString *basePath = [baseURL path];
-        if (basePath != nil)
-            full = [basePath stringByAppendingPathComponent:path];
+// the path without the base, for a URL that has none the same as its path
+- (nullable NSString *)relativePath {
+    if (CFURLGetBaseURL([self _cfurl]) == NULL)
+        return [self path];
+    return [(id)CFURLCopyFileSystemPath([self _cfurl], kCFURLPOSIXPathStyle) autorelease];
+}
+
+// a path is taken relative to the base by the rules for URLs, so a base that is a directory ends in a slash
+- (instancetype)initFileURLWithPath:(NSString *)path isDirectory:(BOOL)isDirectory relativeToURL:(nullable NSURL *)baseURL {
+    if (path == nil) {
+        [self release];
+        return nil;
     }
-    return [self fileURLWithPath:full isDirectory:isDir];
+    return [self _initWithCFURL:CFURLCreateWithFileSystemPathRelativeToBase(kCFAllocatorDefault, (CFStringRef)path, kCFURLPOSIXPathStyle,
+                                                                           isDirectory, baseURL ? [baseURL _cfurl] : NULL)];
+}
+
+// without a slash at the end the disk says whether it is a directory
+- (instancetype)initFileURLWithPath:(NSString *)path relativeToURL:(nullable NSURL *)baseURL {
+    BOOL directory = [path hasSuffix:@"/"];
+
+    if (path != nil && !directory) {
+        CFURLRef file = CFURLCreateWithFileSystemPathRelativeToBase(kCFAllocatorDefault, (CFStringRef)path, kCFURLPOSIXPathStyle, false,
+                                                                    baseURL ? [baseURL _cfurl] : NULL);
+
+        if (file != NULL) {
+            CFURLRef full = CFURLCopyAbsoluteURL(file);
+
+            [[NSFileManager defaultManager] fileExistsAtPath:[(NSURL *)full path] isDirectory:&directory];
+            CFRelease(full);
+            CFRelease(file);
+        }
+    }
+    return [self initFileURLWithPath:path isDirectory:directory relativeToURL:baseURL];
+}
+
++ (instancetype)fileURLWithPath:(NSString *)path isDirectory:(BOOL)isDirectory relativeToURL:(nullable NSURL *)baseURL {
+    return [[[self alloc] initFileURLWithPath:path isDirectory:isDirectory relativeToURL:baseURL] autorelease];
+}
+
++ (instancetype)fileURLWithPath:(NSString *)path relativeToURL:(nullable NSURL *)baseURL {
+    return [[[self alloc] initFileURLWithPath:path relativeToURL:baseURL] autorelease];
 }
 
 @end
+
+#ifndef __EMSCRIPTEN__
+extern Boolean CFURLStartAccessingSecurityScopedResource(CFURLRef url);
+extern void CFURLStopAccessingSecurityScopedResource(CFURLRef url);
+
+// CF hands an owned error over, the caller gets it autoreleased or it is dropped
+static void _passError(CFErrorRef failure, NSError **error) {
+    if (failure == NULL)
+        return;
+    if (error != NULL)
+        *error = [(NSError *)failure autorelease];
+    else
+        CFRelease(failure);
+}
+
+@implementation NSURL (NSURLBookmarks)
+
+- (NSData *)bookmarkDataWithOptions:(NSURLBookmarkCreationOptions)options
+     includingResourceValuesForKeys:(NSArray *)keys relativeToURL:(NSURL *)relativeURL error:(NSError **)error {
+    CFErrorRef failure = NULL;
+    CFDataRef data = CFURLCreateBookmarkData(NULL, [self _cfurl], (CFURLBookmarkCreationOptions)options, (CFArrayRef)keys,
+                                             [relativeURL _cfurl], &failure);
+
+    if (data == NULL)
+        _passError(failure, error);
+    return [(NSData *)data autorelease];
+}
+
+- (instancetype)initByResolvingBookmarkData:(NSData *)bookmarkData options:(NSURLBookmarkResolutionOptions)options
+                              relativeToURL:(NSURL *)relativeURL bookmarkDataIsStale:(BOOL *)isStale
+                                      error:(NSError **)error {
+    CFErrorRef failure = NULL;
+    Boolean stale = false;
+    CFURLRef url = NULL;
+
+    if (bookmarkData != nil)
+        url = CFURLCreateByResolvingBookmarkData(NULL, (CFDataRef)bookmarkData, (CFURLBookmarkResolutionOptions)options,
+                                                 [relativeURL _cfurl], NULL, &stale, &failure);
+    else if (error != NULL)
+        *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadCorruptFileError userInfo:nil];
+    if (url == NULL)
+        _passError(failure, error);
+    else if (isStale != NULL)
+        *isStale = stale;
+    return [self _initWithCFURL:url];
+}
+
++ (instancetype)URLByResolvingBookmarkData:(NSData *)bookmarkData options:(NSURLBookmarkResolutionOptions)options
+                             relativeToURL:(NSURL *)relativeURL bookmarkDataIsStale:(BOOL *)isStale
+                                     error:(NSError **)error {
+    return [[[self alloc] initByResolvingBookmarkData:bookmarkData options:options relativeToURL:relativeURL
+                                  bookmarkDataIsStale:isStale error:error] autorelease];
+}
+
++ (NSDictionary *)resourceValuesForKeys:(NSArray *)keys fromBookmarkData:(NSData *)bookmarkData {
+    if (keys == nil || bookmarkData == nil)
+        return nil;
+    return [(NSDictionary *)CFURLCreateResourcePropertiesForKeysFromBookmarkData(NULL, (CFArrayRef)keys,
+                                                                                (CFDataRef)bookmarkData) autorelease];
+}
+
++ (BOOL)writeBookmarkData:(NSData *)bookmarkData toURL:(NSURL *)bookmarkFileURL
+                  options:(NSURLBookmarkFileCreationOptions)options error:(NSError **)error {
+    CFErrorRef failure = NULL;
+
+    if (CFURLWriteBookmarkDataToFile((CFDataRef)bookmarkData, [bookmarkFileURL _cfurl], options, &failure))
+        return YES;
+    _passError(failure, error);
+    return NO;
+}
+
++ (NSData *)bookmarkDataWithContentsOfURL:(NSURL *)bookmarkFileURL error:(NSError **)error {
+    CFErrorRef failure = NULL;
+    CFDataRef data = CFURLCreateBookmarkDataFromFile(NULL, [bookmarkFileURL _cfurl], &failure);
+
+    if (data == NULL)
+        _passError(failure, error);
+    return [(NSData *)data autorelease];
+}
+
+// an alias is a file written by +writeBookmarkData:..., a symbolic link counts as one too as for NSURLIsAliasFileKey
+- (instancetype)initByResolvingAliasFileAtURL:(NSURL *)url options:(NSURLBookmarkResolutionOptions)options
+                                        error:(NSError **)error {
+    char target[PATH_MAX];
+    struct stat st;
+    NSData *bookmark;
+
+    if (![url checkResourceIsReachableAndReturnError:error])
+        return [self _initWithCFURL:NULL];
+    if (lstat([[url path] fileSystemRepresentation], &st) == 0 && S_ISLNK(st.st_mode)) {
+        if (realpath([[url path] fileSystemRepresentation], target) == NULL) {
+            if (error != NULL)
+                *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoSuchFileError userInfo:nil];
+            return [self _initWithCFURL:NULL];
+        }
+        url = [NSURL fileURLWithPath:[[NSFileManager defaultManager] stringWithFileSystemRepresentation:target
+                                                                                                length:strlen(target)]];
+    } else if ((bookmark = [NSURL bookmarkDataWithContentsOfURL:url error:NULL]) != nil) {
+        return [self initByResolvingBookmarkData:bookmark options:options relativeToURL:nil bookmarkDataIsStale:NULL
+                                           error:error];
+    }
+    return [self _initWithCFURL:CFRetain([url _cfurl])];
+}
+
++ (instancetype)URLByResolvingAliasFileAtURL:(NSURL *)url options:(NSURLBookmarkResolutionOptions)options
+                                       error:(NSError **)error {
+    return [[[self alloc] initByResolvingAliasFileAtURL:url options:options error:error] autorelease];
+}
+
+- (BOOL)startAccessingSecurityScopedResource {
+    return CFURLStartAccessingSecurityScopedResource([self _cfurl]);
+}
+
+- (void)stopAccessingSecurityScopedResource {
+    CFURLStopAccessingSecurityScopedResource([self _cfurl]);
+}
+
+@end
+#endif
 
 #if DEPLOYMENT_RUNTIME_OBJC
 __attribute__((constructor))

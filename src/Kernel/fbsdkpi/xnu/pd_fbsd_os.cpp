@@ -148,6 +148,17 @@ pdos_sleep_us(uint64_t us)
 	thread_block(THREAD_CONTINUE_NULL);
 }
 
+// lets a thread that is due the cpu have it and comes straight back when there is none. No wait
+// is asserted, so nothing here sleeps
+void
+pdos_yield(void)
+{
+	// with interrupts off this thread may not switch away, as in pdos_sleep_us
+	if (!ml_get_interrupts_enabled())
+		return;
+	thread_block(THREAD_CONTINUE_NULL);
+}
+
 // memory
 
 struct pd_block {
@@ -182,7 +193,7 @@ pdos_malloc_size(void *ptr)
 	return ((pd_block *)ptr - 1)->size;
 }
 
-// contiguous blocks and device mappings keep their iokit objects in one list
+// contiguous blocks and device mappings keep their iokit objects in a table hashed by address.
 
 struct pd_mapping {
 	pd_mapping					*next;
@@ -192,14 +203,26 @@ struct pd_mapping {
 	IOMemoryMap					*map;
 };
 
-static pd_mapping *sMappings;
+#define PD_MAPPING_HASH_BITS	14
+static pd_mapping *sMappings[1 << PD_MAPPING_HASH_BITS];
+
+// every address here is page aligned, so the low bits say nothing
+static inline pd_mapping **
+mapping_bucket(const void *va)
+{
+	uint64_t key = (uint64_t)(uintptr_t)va >> 12;
+
+	return &sMappings[(key * 0x9E3779B97F4A7C15ULL) >> (64 - PD_MAPPING_HASH_BITS)];
+}
 
 static void
 mapping_add(pd_mapping *m)
 {
+	pd_mapping **bucket = mapping_bucket(m->va);
+
 	lck_mtx_lock(sListLock);
-	m->next = sMappings;
-	sMappings = m;
+	m->next = *bucket;
+	*bucket = m;
 	lck_mtx_unlock(sListLock);
 }
 
@@ -207,7 +230,7 @@ static pd_mapping *
 mapping_take(void *va)
 {
 	lck_mtx_lock(sListLock);
-	pd_mapping **link = &sMappings;
+	pd_mapping **link = mapping_bucket(va);
 	pd_mapping *found = NULL;
 	while (*link != NULL) {
 		if ((*link)->va == va) {
@@ -553,7 +576,7 @@ void
 pdos_unmap_pages(void *va)
 {
 	lck_mtx_lock(sListLock);
-	pd_mapping **link = &sMappings;
+	pd_mapping **link = mapping_bucket(va);
 	pd_mapping *found = NULL;
 	while (*link != NULL) {
 		if ((*link)->va == va && (*link)->buffer == NULL && (*link)->desc != NULL) {

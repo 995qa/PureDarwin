@@ -301,11 +301,11 @@ static const float kImageMargin = 2.;
    return [[[NSAttributedString alloc] initWithString:[self alternateTitle] attributes:attributes] autorelease];
 }
 
--(int)highlightsBy {
+-(NSUInteger)highlightsBy {
    return _highlightsBy;
 }
 
--(int)showsStateBy {
+-(NSUInteger)showsStateBy {
    return _showsStateBy;
 }
 
@@ -313,7 +313,7 @@ static const float kImageMargin = 2.;
    return _imageDimsWhenDisabled;
 }
 
--(unsigned)keyEquivalentModifierMask {
+-(NSEventModifierFlags)keyEquivalentModifierMask {
    return _keyEquivalentModifierMask;
 }
 
@@ -338,6 +338,9 @@ static const float kImageMargin = 2.;
 }
 
 -(BOOL)isOpaque {
+   // the focus ring goes around the bezel, what is behind has to be drawn again to take it off
+   if(PDDisplayOption(PDKeyboardNavigation))
+    return NO;
    if(_bezelStyle==NSDisclosureBezelStyle)
     return NO;
    if(_bezelStyle==NSTexturedSquareBezelStyle)
@@ -365,7 +368,7 @@ static const float kImageMargin = 2.;
    *interval=_periodicInterval;
 }
 
--(int)state {
+-(NSControlStateValue)state {
    return [self intValue];
 }
 
@@ -412,11 +415,11 @@ static const float kImageMargin = 2.;
    NSUnimplementedMethod();
 }
 
--(void)setHighlightsBy:(int)type {
+-(void)setHighlightsBy:(NSUInteger)type {
    _highlightsBy=type;
 }
 
--(void)setShowsStateBy:(int)type {
+-(void)setShowsStateBy:(NSUInteger)type {
    _showsStateBy=type;
 }
 
@@ -424,11 +427,11 @@ static const float kImageMargin = 2.;
    _imageDimsWhenDisabled=flag;
 }
 
--(void)setKeyEquivalentModifierMask:(unsigned)mask {
+-(void)setKeyEquivalentModifierMask:(NSEventModifierFlags)mask {
    _keyEquivalentModifierMask=mask;
 }
 
--(void)setState:(int)value {
+-(void)setState:(NSControlStateValue)value {
    [self setIntValue:value];
 }
 
@@ -444,7 +447,7 @@ static const float kImageMargin = 2.;
 
     [[self controlView] willChangeValueForKey:@"objectValue"];
    [_objectValue release];
-   _objectValue = [[NSNumber numberWithInt:[super state]] retain];
+   _objectValue = [[NSNumber numberWithInteger:[super state]] retain];
    [[self controlView] didChangeValueForKey:@"objectValue"];
 
    if( [ [self controlView] respondsToSelector:@selector(updateCell:)] )
@@ -562,7 +565,7 @@ static const float kImageMargin = 2.;
    [self setKeyEquivalentFont:font];
 }
 
--(void)setPeriodicDelay:(CGFloat)delay interval:(CGFloat)interval {
+-(void)setPeriodicDelay:(float)delay interval:(float)interval {
    _periodicDelay=delay;
    _periodicInterval=interval;
 }
@@ -1253,7 +1256,7 @@ static NSRect titleLineRect(NSAttributedString *title,NSFont *font,CGFloat x,CGF
 
       drawDottedRect=([matrix keyCell]==self)?YES:NO;
      }
-     else if([controlView isKindOfClass:[NSControl class]]){
+     else if([controlView isKindOfClass:[NSControl class]] && !PDDisplayOption(PDKeyboardNavigation)){
       NSControl *control=(NSControl *)controlView;
 
       drawDottedRect=([control selectedCell]==self)?YES:NO;
@@ -1583,7 +1586,7 @@ static NSSize scaledImageSizeInFrameSize(NSSize imageSize,NSSize frameSize,NSIma
 }
 
 // the button type is not stored, the trace reports the masks it set
--(int)_pdButtonType {
+-(NSInteger)_pdButtonType {
    return (int)(_highlightsBy*16+_showsStateBy);
 }
 

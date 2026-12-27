@@ -18,6 +18,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <AppKit/NSClipView.h>
 #import <Foundation/NSKeyedArchiver.h>
 #import <AppKit/NSRaise.h>
+#import <AppKit/NSImage.h>
+#import "NSTableViewPrivate.h"
 
 @interface NSTableView(NSTableView_private)
 -(void)noteColumnDidResizeWithOldWidth:(CGFloat)oldWidth;
@@ -44,11 +46,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     return _tableView;
 }
 
--(int)resizedColumn {
+-(NSInteger)resizedColumn {
     return _resizedColumn;
 }
 
--(int)draggedColumn {
+-(NSInteger)draggedColumn {
     NSUnimplementedMethod();
     return -1;
 }
@@ -62,26 +64,25 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     _tableView = tableView;
 }
 
--(NSRect)headerRectOfColumn:(int)column {
+-(NSRect)headerRectOfColumn:(NSInteger)column {
     NSArray *tableColumns = [_tableView tableColumns];
     NSRect headerRect = _bounds;
-    NSSize spacing = [_tableView intercellSpacing];
 
     if (column < 0 || column >= [[_tableView tableColumns] count]) {
         [NSException raise:NSInternalInconsistencyException
-                    format:@"headerRectOfColumn: invalid index %d (valid {%d, %d})",
+                    format:@"headerRectOfColumn: invalid index %ld (valid {%d, %lu})",
             column, 0, [tableColumns count]];
     }
 
-    headerRect.size.width = [[tableColumns objectAtIndex:column--] width] + spacing.width;
+    headerRect.size.width = [[tableColumns objectAtIndex:column--] _slotWidth];
     while (column >= 0)
-        headerRect.origin.x += [[tableColumns objectAtIndex:column--] width] + spacing.width;
+        headerRect.origin.x += [[tableColumns objectAtIndex:column--] _slotWidth];
     
     return headerRect;
 }
 
--(int)columnAtPoint:(NSPoint)point {
-    int i, count = [[_tableView tableColumns] count];
+-(NSInteger)columnAtPoint:(NSPoint)point {
+    NSInteger i, count = [[_tableView tableColumns] count];
 
     for (i = 0; i < count; ++i) {
         if (NSMouseInRect(point, [self headerRectOfColumn:i],[self isFlipped]))
@@ -94,7 +95,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 -(void)drawRect:(NSRect)rect {
    PD_TRACE(@"%@ drawRect rect=%@ %@",[self class],NSStringFromRect(rect),PDTraceAppearance(self));
     NSArray *tableColumns = [_tableView tableColumns];
-    int i, count = [tableColumns count];
+    NSInteger i, count = [tableColumns count];
     NSRect columnRect = _bounds;
     NSSize spacing = [_tableView intercellSpacing];
 
@@ -105,7 +106,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
     for (i = 0; i < count; ++i) {
         NSTableColumn *column = [tableColumns objectAtIndex:i];
-        
+
+        if ([column isHidden])
+            continue;
         columnRect.size.width = [column width] + spacing.width;
         [[column headerCell] setHighlighted:[_tableView isColumnSelected:[[_tableView tableColumns] indexOfObject:column]]];
         [[column headerCell] setControlView:self];
@@ -116,7 +119,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         NSFont *plain=[[[column headerCell] font] retain];
 
         if(sorted && plain!=nil)
-         [[column headerCell] setFont:[[NSFontManager sharedFontManager] convertFont:plain toHaveTrait:NSBoldFontMask]];
+         [[column headerCell] setFont:[[NSFontManager sharedFontManager] fontWithFamily:[plain familyName] traits:0 weight:8 size:[plain pointSize]]]; // semibold
         [[column headerCell] drawWithFrame:columnRect inView:self];
         if(sorted && plain!=nil)
          [[column headerCell] setFont:plain];
@@ -124,11 +127,18 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
         if(sorted && [[column headerCell] respondsToSelector:@selector(drawSortIndicatorWithFrame:inView:ascending:priority:)])
          [(NSTableHeaderCell *)[column headerCell] drawSortIndicatorWithFrame:columnRect inView:self ascending:[sort ascending] priority:0];
+        NSImage *indicator=[_tableView indicatorImageInTableColumn:column];
+
+        if(!sorted && indicator!=nil){
+         NSSize size=[indicator size];
+
+         [indicator drawInRect:NSMakeRect(NSMaxX(columnRect)-size.width-6,floor(NSMidY(columnRect)-size.height/2),size.width,size.height) fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1.0 respectFlipped:YES hints:nil];
+        }
         columnRect.origin.x += [column width] + spacing.width;
     }
 }
 
--(NSRect)_resizeRectBeforeColumn:(int)column {
+-(NSRect)_resizeRectBeforeColumn:(NSInteger)column {
     NSRect rect=[self headerRectOfColumn:column];
 
     rect.origin.x -= 2;
@@ -139,9 +149,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 -(void)mouseDown:(NSEvent *)theEvent {
     NSPoint location = [self convertPoint:[theEvent locationInWindow] fromView:nil];
-    int clickedColumn = [self columnAtPoint:location];
+    NSInteger clickedColumn = [self columnAtPoint:location];
 
-    if (clickedColumn < 0) // right of the last column
+    if (clickedColumn < 0 || clickedColumn == NSNotFound) // right of the last column
         return;
 
     if ([[_tableView delegate] respondsToSelector:@selector(tableView:mouseDownInHeaderOfTableColumn:)])
@@ -149,7 +159,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
           mouseDownInHeaderOfTableColumn:[[_tableView tableColumns] objectAtIndex:clickedColumn]];
 
     if ([_tableView allowsColumnResizing]) {
-        int i, count=[[_tableView tableColumns] count];
+        NSInteger i, count=[[_tableView tableColumns] count];
 
         // if there is any editing going on, we have to end it. Apple ends editing, sends the
         // setObjectValue, but does NOT select any following cells. sending nil to textDidEndEditing
@@ -178,8 +188,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
                     newWidth=newPoint.x;
                     for (q = 0; q < _resizedColumn; ++q) {
-                        newWidth -= [[[_tableView tableColumns] objectAtIndex:q] width];
-                        newWidth -= [_tableView intercellSpacing].width;
+                        newWidth -= [[[_tableView tableColumns] objectAtIndex:q] _slotWidth];
                     }
 
                     [resizingColumn setWidth:newWidth];
@@ -202,6 +211,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         }
     }
 	
+    if ([[_tableView delegate] respondsToSelector:@selector(tableView:didClickTableColumn:)] || [[_tableView delegate] respondsToSelector:@selector(outlineView:didClickTableColumn:)])
+        [_tableView _tellClickedColumn:[[_tableView tableColumns] objectAtIndex:clickedColumn]];
+
     // a sortable column sorts on a header click and is not selected
     if ([[[_tableView tableColumns] objectAtIndex:clickedColumn] sortDescriptorPrototype]!=nil) {
         [[[_tableView tableColumns] objectAtIndex:clickedColumn] _sort];
@@ -217,7 +229,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             }
         }
         else if ([theEvent modifierFlags] & NSShiftKeyMask) {
-            int startColumn = [_tableView selectedColumn];
+            NSInteger startColumn = [_tableView selectedColumn];
             int endColumn = clickedColumn;
 
             if (startColumn == -1)

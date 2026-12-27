@@ -11,6 +11,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <AppKit/NSFont.h>
 #import <AppKit/NSFontFamily.h>
 #import <AppKit/NSFontTypeface.h>
+#import <AppKit/NSFontDescriptor.h>
 #import <AppKit/NSNibLoading.h>
 #import <AppKit/NSApplication.h>
 #import <AppKit/NSMenuItem.h>
@@ -85,7 +86,7 @@ static Class _fontPanelFactory;
    return nil;
 }
 
--(BOOL)addCollection:(NSString *)name options:(int)options {
+-(BOOL)addCollection:(NSString *)name options:(NSInteger)options {
    NSUnimplementedMethod();
    return 0;
 }
@@ -107,13 +108,13 @@ static Class _fontPanelFactory;
 -(NSArray *)availableFonts {
    NSMutableArray *result=[NSMutableArray array];
    NSArray        *families=[NSFontFamily allFontFamilyNames];
-   int             i,count=[families count];
+   NSInteger             i,count=[families count];
 
    for(i=0;i<count;i++){
     NSString     *familyName=[families objectAtIndex:i];
     NSFontFamily *family=[NSFontFamily fontFamilyWithName:familyName];
     NSArray      *typefaces=[family typefaces];
-    int           t,tcount=[typefaces count];
+    NSInteger           t,tcount=[typefaces count];
 
     for(t=0;t<tcount;t++){
      NSFontTypeface *typeface=[typefaces objectAtIndex:t];
@@ -133,13 +134,13 @@ static Class _fontPanelFactory;
     return families;
    else {
     NSMutableArray *result=[NSMutableArray array];
-    int             i,count=[families count];
+    NSInteger             i,count=[families count];
 
     for(i=0;i<count;i++){
      NSString     *familyName=[families objectAtIndex:i];
      NSFontFamily *family=[NSFontFamily fontFamilyWithName:familyName];
      NSArray      *typefaces=[family typefaces];
-     int           t,tcount=[typefaces count];
+     NSInteger           t,tcount=[typefaces count];
 
      for(t=0;t<tcount;t++){
       NSFontTypeface *typeface=[typefaces objectAtIndex:t];
@@ -177,7 +178,7 @@ static NSString *aliasFamily(NSString *familyName) {
    NSMutableArray *result=[NSMutableArray array];
    NSFontFamily   *family=[NSFontFamily fontFamilyWithName:familyName];
    NSArray        *typefaces=[family typefaces];
-   int             i,count=[typefaces count];
+   NSInteger             i,count=[typefaces count];
 
    if(count==0 && familyName!=nil){
     NSString *alias=aliasFamily(familyName);
@@ -194,7 +195,7 @@ static NSString *aliasFamily(NSString *familyName) {
     NSString       *traitName=[typeface traitName];
 
 	   // Callers expect an array of four objects
-    [result addObject:[NSArray arrayWithObjects:name,traitName, [NSNumber numberWithInt: 0], [NSNumber numberWithInt: 0], nil]];
+    [result addObject:[NSArray arrayWithObjects:name,traitName, [NSNumber numberWithInteger:[self weightOfFont:[NSFont fontWithName:name size:12]]], [NSNumber numberWithUnsignedInteger:[typeface traits]], nil]];
    }
 
    return result;
@@ -223,22 +224,34 @@ static NSString *aliasFamily(NSString *familyName) {
 	return (traits & fontTraits) == traits;
 }
 
--(NSFont *)fontWithFamily:(NSString *)familyName traits:(NSFontTraitMask)traits weight:(int)weight size:(CGFloat)size {
-	// Note : weight is ignored 
-	
-	NSFontFamily *family=[NSFontFamily fontFamilyWithName:familyName];
-	NSArray      *typefaces=[family typefaces];
-	int           i,count=[typefaces count];
-	NSString     *fontName=nil; 
-	
-	for(i=0;i<count;i++){
-		NSFontTypeface *typeface=[typefaces objectAtIndex:i];
-		NSFontTraitMask checkTraits=[typeface traits];
-		
-		if(((traits&NSItalicFontMask)==(checkTraits&NSItalicFontMask)) &&
-		   ((traits&NSBoldFontMask)==(checkTraits&NSBoldFontMask))) {
-			fontName = [typeface name];
-			break;
+// NSFontManager's weights, 5 for regular and 9 for bold, against CoreText's
+static const struct { NSInteger scale; CGFloat weight; } fontWeights[]={
+ {2,-0.8},{3,-0.6},{4,-0.4},{5,0},{6,0.23},{8,0.3},{9,0.4},{10,0.56},{11,0.62},
+};
+#define FONT_WEIGHTS (sizeof(fontWeights)/sizeof(fontWeights[0]))
+
+static CGFloat weightFromScale(NSInteger scale) {
+   for(size_t i=0;i<FONT_WEIGHTS;i++)
+    if(scale<=fontWeights[i].scale)
+     return fontWeights[i].weight;
+   return fontWeights[FONT_WEIGHTS-1].weight;
+}
+
+-(NSFont *)fontWithFamily:(NSString *)familyName traits:(NSFontTraitMask)traits weight:(NSInteger)weight size:(CGFloat)size {
+	NSArray      *typefaces=[[NSFontFamily fontFamilyWithName:familyName] typefaces];
+	NSString     *fontName=nil;
+	// the weight does not count when the bold trait is asked for
+	BOOL          bold=(traits&NSBoldFontMask)!=0;
+	CGFloat       wanted=bold ? NSFontWeightBold : weightFromScale(weight),nearest=0;
+
+	for(NSFontTypeface *typeface in typefaces){
+		CGFloat distance=fabs([typeface weight]-wanted);
+
+		if((traits&NSItalicFontMask)!=([typeface traits]&NSItalicFontMask) || (bold && !([typeface traits]&NSBoldFontMask)))
+			continue;
+		if(fontName==nil || distance<nearest){
+			fontName=[typeface name];
+			nearest=distance;
 		}
 	}
 	
@@ -254,14 +267,20 @@ static NSString *aliasFamily(NSString *familyName) {
 	if (fontName != nil) {
 		font = [NSFont fontWithName:fontName size:size];
 	} else {
-		NSLog(@"unable to match any font in faces '%@' of family '%@' with traits mask: %d", typefaces, familyName, traits);
+		NSLog(@"unable to match any font in faces '%@' of family '%@' with traits mask: %lu", typefaces, familyName, traits);
 	}
 	
 	return font;
 }
 
--(int)weightOfFont:(NSFont *)font {
-	return 5; // default to the normal weight
+-(NSInteger)weightOfFont:(NSFont *)font {
+	CGFloat weight=[[NSFontFamily fontTypefaceWithName:[font fontName]] weight];
+	size_t  nearest=0;
+
+	for(size_t i=1;i<FONT_WEIGHTS;i++)
+		if(fabs(fontWeights[i].weight-weight)<fabs(fontWeights[nearest].weight-weight))
+			nearest=i;
+	return fontWeights[nearest].scale;
 }
 
 -(NSFontTraitMask)traitsOfFont:(NSFont *)font {
@@ -317,7 +336,7 @@ static NSString *aliasFamily(NSString *familyName) {
 
 -(void)_configureMenu:(NSMenu *)menu forFont:(NSFont *)font {
    NSArray *items=[menu itemArray];
-   int      i,count=[items count];
+   NSInteger      i,count=[items count];
 
    for(i=0;i<count;i++){
     NSMenuItem *item=[items objectAtIndex:i];
@@ -325,7 +344,7 @@ static NSString *aliasFamily(NSString *familyName) {
     if([item hasSubmenu])
      [self _configureMenu:[item submenu] forFont:font];
     else if(sel_isEqual([item action],@selector(addFontTrait:)) && [item target]==self){
-     unsigned        tag=[item tag];
+     NSUInteger        tag=[item tag];
      NSFontTraitMask traits=[self traitsOfFont:font];
 
      if(tag&(NSItalicFontMask|NSUnitalicFontMask)){
@@ -452,15 +471,22 @@ static NSString *aliasFamily(NSString *familyName) {
 	return newface != nil;
 }
 
--(NSFont *)convertFont:(NSFont *)font toHaveTrait:(NSFontTraitMask)addTraits {
-    if (font == nil) {
-        return nil;
-    }
-
+// the face of the font's family with these traits. It keeps the font's weight unless boldness is what changes
+-(NSFont *)_font:(NSFont *)font withTraits:(NSFontTraitMask)traits {
    NSFontFamily   *family=[NSFontFamily fontFamilyWithTypefaceName:[font fontName]];
-   NSFontTypeface *typeface=[family typefaceWithName:[font fontName]];
-   NSFontTraitMask traits=[typeface traits];
-   NSFontTypeface *newface;
+   NSFontTypeface *typeface=[family typefaceWithName:[font fontName]],*newface;
+   NSFontTraitMask changed=[typeface traits]^traits;
+
+   if(changed==0)
+    return font;
+   newface=(changed&NSBoldFontMask) ? [family typefaceWithTraits:traits] : [family typefaceWithTraits:traits weight:[typeface weight]];
+   /* A family with no such face is ordinary, and drawing code calls this per
+      glyph run: return the original font as Cocoa does, without logging. */
+   return newface!=nil ? [NSFont fontWithName:[newface name] size:[font pointSize]] : font;
+}
+
+-(NSFont *)convertFont:(NSFont *)font toHaveTrait:(NSFontTraitMask)addTraits {
+   NSFontTraitMask traits=[self traitsOfFont:font];
 
    if(addTraits&NSItalicFontMask)
     traits|=NSItalicFontMask;
@@ -470,34 +496,11 @@ static NSString *aliasFamily(NSString *familyName) {
     traits&=~NSBoldFontMask;
    if(addTraits&NSUnitalicFontMask)
     traits&=~NSItalicFontMask;
-
-   newface=[family typefaceWithTraits:traits];
-
-	if(newface!=nil) {
-		return [NSFont fontWithName:[newface name] size:[font pointSize]];
-	}
-   /* A family with no such face is ordinary, and drawing code calls this per
-      glyph run: return the original font as Cocoa does, without logging. */
-   return font;
+   return [self _font:font withTraits:traits];
 }
 
 -(NSFont *)convertFont:(NSFont *)font toNotHaveTrait:(NSFontTraitMask)trait {
-    if (font == nil) {
-        return nil;
-    }
-
-	NSFontFamily   *family=[NSFontFamily fontFamilyWithName: [font familyName]];
-	NSFontTypeface *typeface=[family typefaceWithName:[font fontName]];
-	NSFontTraitMask traits=[typeface traits];
-	traits &= ~trait; // remove the traits
-	NSFontTypeface *newface;
-		
-	newface=[family typefaceWithTraits:traits];
-	
-	if(newface!=nil) {
-		return [NSFont fontWithName:[newface name] size:[font pointSize]];
-	}
-	return font;
+   return [self _font:font withTraits:[self traitsOfFont:font]&~trait];
 }
 
 -(NSFont *)convertFont:(NSFont *)font toFace:(NSString *)typeface {
@@ -523,7 +526,7 @@ static NSString *aliasFamily(NSString *familyName) {
 	NSFontFamily   *fontFamily=[NSFontFamily fontFamilyWithName: [font familyName]];
 	NSFontTypeface *typeface=[fontFamily typefaceWithName:[font fontName]];
 	NSFontTraitMask traits=[typeface traits];
-	return [self fontWithFamily: family traits: traits weight: 5 size: [font pointSize]];
+	return [self fontWithFamily: family traits: traits weight: [self weightOfFont:font] size: [font pointSize]];
 }
 
 -(NSFont *)convertWeight:(BOOL)heavierNotLighter ofFont:(NSFont *)font {

@@ -239,7 +239,11 @@ static NSString * const NSPopUpButtonBindingObservationContext=@"NSPopUpButtonBi
 }
 
 - (void)keyDown:(NSEvent *)event {
-    [self interpretKeyEvents:[NSArray arrayWithObject:event]];
+    // Space opens the menu, as a click does
+    if ([[event charactersIgnoringModifiers] isEqualToString:@" "])
+        [self mouseDown:event];
+    else
+        [self interpretKeyEvents:[NSArray arrayWithObject:event]];
 }
 
 // this gets us arrow keys to select items in the menu w/o popping it up.
@@ -373,7 +377,7 @@ static NSString * const NSPopUpButtonBindingObservationContext=@"NSPopUpButtonBi
 }
 
 -(void)_setSelectedTag:(NSInteger)tag {
-   int index = [_cell indexOfItemWithTag:tag];
+   NSInteger index = [_cell indexOfItemWithTag:tag];
    
    if (index >= 0)
     [_cell selectItemAtIndex:index];

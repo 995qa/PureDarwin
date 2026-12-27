@@ -350,8 +350,82 @@ resume_thread(thread_id id)
 	return B_OK;
 }
 
-// set by the linuxkpi runtime to release a thread's struct thread on exit
+// set by the linuxkpi runtime to allocate, inspect and release struct thread
+void *(*pd_thread_fbsd_alloc)(const char *name, thread_id id);
 void (*pd_thread_fbsd_release)(void *fbsd_thread);
+thread_id (*pd_thread_fbsd_tid)(const void *fbsd_thread);
+
+void *
+pd_thread_fbsd_for_id(thread_id id)
+{
+	if (id <= 0 || pd_thread_fbsd_alloc == NULL)
+		return (void *)(intptr_t)id;
+
+	char name[B_OS_NAME_LENGTH];
+	void *existing = NULL;
+	bool found = false;
+
+	cpu_status state = disable_interrupts();
+	acquire_spinlock(&sThreadLock);
+	pd_thread *t = thread_slot_by_id(id);
+	if (t != NULL) {
+		found = true;
+		existing = t->fbsd_thread;
+		strlcpy(name, t->name, sizeof(name));
+	}
+	release_spinlock(&sThreadLock);
+	restore_interrupts(state);
+
+	if (!found)
+		return NULL;
+	if (existing != NULL)
+		return existing;
+
+	// Allocate outside spinlock/interrupt-disabled section.
+	void *td = pd_thread_fbsd_alloc(name, id);
+	if (td == NULL)
+		return NULL;
+
+	void *unused = NULL;
+	state = disable_interrupts();
+	acquire_spinlock(&sThreadLock);
+	t = thread_slot_by_id(id);
+	if (t != NULL) {
+		if (t->fbsd_thread == NULL) {
+			t->fbsd_thread = td;
+			existing = td;
+		} else {
+			existing = t->fbsd_thread;
+			unused = td;
+		}
+	} else {
+		unused = td;
+	}
+	release_spinlock(&sThreadLock);
+	restore_interrupts(state);
+
+	if (unused != NULL && pd_thread_fbsd_release != NULL)
+		pd_thread_fbsd_release(unused);
+	return existing;
+}
+
+thread_id
+pd_thread_id_for_fbsd(const void *fbsd_thread)
+{
+	if (fbsd_thread == NULL)
+		return -1;
+
+	// Legacy callers (e.g. usb_process.c) and builds without LinuxKPI pass integer thread_id cast to struct thread *.
+	uintptr_t val = (uintptr_t)fbsd_thread;
+	uintptr_t id_limit = (sizeof(uintptr_t) == 8) ? (uintptr_t)0x100000000ULL : (uintptr_t)0x100000UL;
+	if (val < id_limit)
+		return (thread_id)val;
+
+	if (pd_thread_fbsd_tid != NULL)
+		return pd_thread_fbsd_tid(fbsd_thread);
+
+	return -1;
+}
 
 void **
 pd_thread_fbsd_slot(const char **name, thread_id *id)
@@ -435,6 +509,7 @@ struct pd_sem {
 	int32			count;
 	int32			deleted;
 	int32			waiters;
+	int32			multi;		// waiters that asked for more than one unit
 	char			name[B_OS_NAME_LENGTH];
 };
 
@@ -508,6 +583,8 @@ acquire_sem_etc(sem_id id, int32 count, uint32 flags, bigtime_t timeout)
 
 	status_t status = B_OK;
 	sem->waiters++;
+	if (count > 1)
+		sem->multi++;
 	while (sem->count < count) {
 		if (sem->deleted) {
 			status = B_BAD_SEM_ID;
@@ -533,6 +610,8 @@ acquire_sem_etc(sem_id id, int32 count, uint32 flags, bigtime_t timeout)
 	if (status == B_OK)
 		sem->count -= count;
 	sem->waiters--;
+	if (count > 1)
+		sem->multi--;
 	if (sem->deleted && sem->waiters == 0)
 		sem->used = 0;
 	pdos_wait_unlock(state);
@@ -560,7 +639,14 @@ release_sem_etc(sem_id id, int32 count, uint32 flags)
 		sem->count += sem->waiters > count ? sem->waiters : count;
 	} else
 		sem->count += count;
-	pdos_wakeup(sem, 1);
+	if ((flags & B_RELEASE_ALL) != 0 || sem->multi > 0)
+		pdos_wakeup(sem, 1);
+	else {
+		int32 wake = count < sem->waiters ? count : sem->waiters;
+
+		for (int32 i = 0; i < wake; i++)
+			pdos_wakeup(sem, 0);
+	}
 	pdos_wait_unlock(state);
 	return B_OK;
 }

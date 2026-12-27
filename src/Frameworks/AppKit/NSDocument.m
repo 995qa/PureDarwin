@@ -203,8 +203,7 @@ static int untitled_document_number = 0;
 
 -(NSUndoManager *)undoManager {
     if (_undoManager == nil && _hasUndoManager == YES) {
-        [self setUndoManager:[NSUndoManager new]];
-        [_undoManager beginUndoGrouping];
+        [self setUndoManager:[[NSUndoManager new] autorelease]];
     }
 
     return _undoManager;
@@ -381,7 +380,7 @@ static int untitled_document_number = 0;
 }
 
 -(void)updateChangeCount:(NSDocumentChangeType)changeType {
-   int count=[_windowControllers count];
+   NSInteger count=[_windowControllers count];
 
    switch(changeType){
     case NSChangeDone:
@@ -394,6 +393,12 @@ static int untitled_document_number = 0;
 
     case NSChangeCleared:
      _changeCount=0;
+     // typing that goes on after a save has to be an undo of its own, or nothing would say the document changed
+     for (NSWindowController *controller in _windowControllers) {
+      NSResponder *first=[controller isWindowLoaded] ? [[controller window] firstResponder] : nil;
+      if ([first isKindOfClass:[NSTextView class]])
+       [(NSTextView *)first breakUndoCoalescing];
+     }
      [self _updateFileModificationDate]; // Since file was just saved or reverted
      break;
 
@@ -554,7 +559,7 @@ static int untitled_document_number = 0;
 
    if(operation==NSSaveToOperation){
     NSMutableArray *filtered=[NSMutableArray array];
-    int             i,count=[result count];
+    NSInteger             i,count=[result count];
 
     for(i=0;i<count;i++){
      NSString *check=[result objectAtIndex:i];
@@ -611,7 +616,7 @@ static int untitled_document_number = 0;
         return;
     }
 
-    int saveResult;
+    NSInteger saveResult;
     if (_fileURL) {
         // Suggest saving alongside the original file
         saveResult = [savePanel runModalForDirectory:[path stringByDeletingLastPathComponent]
@@ -682,7 +687,7 @@ static int untitled_document_number = 0;
       NSDate * dateModified = [attributes objectForKey:NSFileModificationDate];
       if (attributes != nil && ![dateModified isEqualToDate:_fileModificationDate])
         {
-          int result = NSRunAlertPanel([self displayName],
+          NSInteger result = NSRunAlertPanel([self displayName],
                                        NSLocalizedStringFromTableInBundle(@"Another user or process has changed this document's file on disk.\n\nIf you save now, those changes will be lost. Save anyway?", nil, [NSBundle bundleForClass: [NSDocument class]], @""),
                                        NSLocalizedStringFromTableInBundle(@"Don't Save", nil, [NSBundle bundleForClass: [NSDocument class]], @""),
                                        NSLocalizedStringFromTableInBundle(@"Save", nil, [NSBundle bundleForClass: [NSDocument class]], @""),
@@ -782,7 +787,7 @@ forSaveOperation:(NSSaveOperationType)operation
 }
 
 -(void)runModalPageLayoutWithPrintInfo:(NSPrintInfo *)printInfo delegate:delegate didRunSelector:(SEL)selector contextInfo:(void *)info {
-    int button = [[NSPageLayout pageLayout] runModalWithPrintInfo:printInfo];
+    NSInteger button = [[NSPageLayout pageLayout] runModalWithPrintInfo:printInfo];
     if ([delegate respondsToSelector:selector]) {
         // Tell delegate if the print info was updated.
         void (*delegateMethod)(id, SEL, id, BOOL, void *);
@@ -818,7 +823,7 @@ forSaveOperation:(NSSaveOperationType)operation
 }
 
 -(void)close {
-   int count=[_windowControllers count];
+   NSInteger count=[_windowControllers count];
 
    while(--count>=0)
     [[_windowControllers objectAtIndex:count] close];
@@ -834,7 +839,7 @@ forSaveOperation:(NSSaveOperationType)operation
       NSString * fileName = [self fileName];
       if (fileName == nil)
         fileName = [self displayName];
-      int result = NSRunAlertPanel([[[NSBundle mainBundle] infoDictionary] objectForKey:@"CFBundleName"],
+      NSInteger result = NSRunAlertPanel([[[NSBundle mainBundle] infoDictionary] objectForKey:@"CFBundleName"],
                                    NSLocalizedStringFromTableInBundle(@"Save changes to %@?", nil, [NSBundle bundleForClass: [NSDocument class]], @""),
                                    NSLocalizedStringFromTableInBundle(@"Yes", nil, [NSBundle bundleForClass: [NSDocument class]], @""),
                                    NSLocalizedStringFromTableInBundle(@"No", nil, [NSBundle bundleForClass: [NSDocument class]], @""),
@@ -893,7 +898,7 @@ forSaveOperation:(NSSaveOperationType)operation
 
 
 -(void)revertDocumentToSaved:sender {
-   int result=NSRunAlertPanel(nil,
+   NSInteger result = NSRunAlertPanel(nil,
                               NSLocalizedStringFromTableInBundle(@"%@ has been edited. Are you sure you want to undo changes?", nil, [NSBundle bundleForClass: [NSDocument class]], @""),
                               NSLocalizedStringFromTableInBundle(@"Revert", nil, [NSBundle bundleForClass: [NSDocument class]], @""),
                               NSLocalizedStringFromTableInBundle(@"Cancel", nil, [NSBundle bundleForClass: [NSDocument class]], @""),
@@ -1177,7 +1182,7 @@ forSaveOperation:(NSSaveOperationType)operation
    return YES;
 }
 
--(void)_setUntitledNumber:(int)number {
+-(void)_setUntitledNumber:(NSInteger)number {
    _untitledNumber=number;
 }
 
@@ -1192,8 +1197,9 @@ forSaveOperation:(NSSaveOperationType)operation
 }
 
 -(void)_undoManagerDidCloseGroup:(NSNotification *)note {
-// FIXME: the following would mark just opened and otherwise pristine documents as changed
-//  [self updateChangeCount:NSChangeDone];
+    // an undo or redo is counted when it is done, and an inner group with the one around it
+    if ([_undoManager groupingLevel] == 1 && ![_undoManager isUndoing] && ![_undoManager isRedoing])
+        [self updateChangeCount:NSChangeDone];
 }
 
 
@@ -1212,7 +1218,7 @@ forSaveOperation:(NSSaveOperationType)operation
     if(![self isDocumentEdited])
      return YES;
     else {
-     int result=NSRunAlertPanel(nil,
+     NSInteger result = NSRunAlertPanel(nil,
                                 NSLocalizedStringFromTableInBundle(@"Save changes to %@?", nil, [NSBundle bundleForClass: [NSDocument class]], @""),
                                 NSLocalizedStringFromTableInBundle(@"Yes", nil, [NSBundle bundleForClass: [NSDocument class]], @""), NSLocalizedStringFromTableInBundle(@"No", nil, [NSBundle bundleForClass: [NSDocument class]], @""), NSLocalizedStringFromTableInBundle(@"Cancel", nil, [NSBundle bundleForClass: [NSDocument class]], @""),
                                 [self displayName]);
@@ -1239,7 +1245,7 @@ forSaveOperation:(NSSaveOperationType)operation
 }
 
 -(void)didEndShouldCloseSheet:(NSWindow *)sheet
-        returnCode:(int)returnCode
+        returnCode:(NSInteger)returnCode
         contextInfo:(void *)contextInfo {
    NSWindow *window=(NSWindow *)contextInfo;
 
@@ -1280,7 +1286,11 @@ forSaveOperation:(NSSaveOperationType)operation
 
 - (void)textDidChange:(NSNotification *)aNotification
 {
-   [self updateChangeCount:NSChangeDone];
+   id text = [aNotification object];
+
+   // with the document's own undo manager the change is counted when its group closes
+   if (_undoManager == nil || ![text respondsToSelector:@selector(allowsUndo)] || ![text allowsUndo] || [text undoManager] != _undoManager)
+    [self updateChangeCount:NSChangeDone];
 }
 
 // a document made by Duplicate and not yet saved anywhere

@@ -20,7 +20,7 @@ typedef enum {
     NSToolbarSizeModeSmall
 } NSToolbarSizeMode;
 
-typedef enum {
+typedef enum : NSUInteger {
     NSToolbarDisplayModeDefault,
     NSToolbarDisplayModeIconAndLabel,
     NSToolbarDisplayModeIconOnly,
@@ -50,6 +50,7 @@ APPKIT_EXPORT NSString *const NSToolbarDidRemoveItemNotification;
     BOOL _allowsUserCustomization;
     BOOL _isLoadingConfiguration;
     BOOL _loadDefaultItems;
+    NSSet *_centeredItemIdentifiers;
 }
 
 - (instancetype)initWithIdentifier:(NSString *)identifier;
@@ -66,6 +67,8 @@ APPKIT_EXPORT NSString *const NSToolbarDidRemoveItemNotification;
 - (BOOL)autosavesConfiguration;
 - (BOOL)allowsUserCustomization;
 - (NSString *)selectedItemIdentifier;
+@property (copy) NSSet *centeredItemIdentifiers;
+@property (nullable, copy) NSString *centeredItemIdentifier;
 
 - (void)setDelegate:(id)delegate;
 - (void)setVisible:(BOOL)flag;
@@ -77,8 +80,8 @@ APPKIT_EXPORT NSString *const NSToolbarDidRemoveItemNotification;
 - (void)setAllowsUserCustomization:(BOOL)flag;
 - (void)setSelectedItemIdentifier:(NSString *)identifier;
 
-- (void)insertItemWithItemIdentifier:(NSString *)identifier atIndex:(int)index;
-- (void)removeItemAtIndex:(int)index;
+- (void)insertItemWithItemIdentifier:(NSString *)identifier atIndex:(NSInteger)index;
+- (void)removeItemAtIndex:(NSInteger)index;
 
 - (void)validateVisibleItems;
 

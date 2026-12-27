@@ -18,6 +18,13 @@
 let
   # the pid provider's instruction decoding: x86's disassembler, or arm64's fixed width words
   isa = if lib.hasPrefix "arm64" targetTriple then "arm64" else "i386";
+  # libSystem without the code beside its headers, so a libc edit leaves dtrace alone
+  libSystemDir = ../../../src/Libraries/libSystem;
+  implementationExts = [ "c" "cc" "cpp" "cxx" "m" "mm" "s" "S" "swift" ];
+  libSystemHeaders = lib.fileset.toSource {
+    root = libSystemDir;
+    fileset = lib.fileset.fileFilter (f: !(builtins.any f.hasExt implementationExts)) libSystemDir;
+  };
 in
 stdenv.mkDerivation {
   pname = "puredarwin-dtrace";
@@ -33,7 +40,7 @@ stdenv.mkDerivation {
     runHook preBuild
 
     SDK="${appleSdk}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
-    PDLS="${../../../src/Libraries/libSystem}"
+    PDLS="${libSystemHeaders}"
     CC="${darwinCrossToolchain}/bin/${targetTriple}-clang"
     CXX="${darwinCrossToolchain}/bin/${targetTriple}-clang++"
 
@@ -68,7 +75,7 @@ stdenv.mkDerivation {
       -Wl,-dylib_file,/usr/lib/system/libdyld.dylib:${libSystem}/usr/lib/system/libdyld.dylib \
       -Wl,-platform_version,macos,26.5,26.5"
 
-    $CXX $LDF -dynamiclib -install_name /usr/lib/libdtrace.dylib \
+    $CXX $LDF -dynamiclib -install_name /usr/lib/libdtrace.dylib -compatibility_version 1 -current_version 1 \
       -Wl,-exported_symbols_list,lib/libdtrace/exports \
       -o libdtrace.dylib $(ls obj/*.o | grep -v /dtrace.o) -lc++ -lz -lCoreFoundation -lSystem
     $CC $LDF -o dtrace obj/dtrace.o -L. -ldtrace -framework IOKit -lCoreFoundation -lSystem

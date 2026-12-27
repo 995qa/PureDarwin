@@ -228,7 +228,7 @@ static char hasDestructiveActionKey;
    NSUnimplementedMethod();
 }
 
--(void)setPeriodicDelay:(CGFloat)delay interval:(CGFloat)interval {
+-(void)setPeriodicDelay:(float)delay interval:(float)interval {
    NSUnimplementedMethod();
 }
 
@@ -239,9 +239,11 @@ static char hasDestructiveActionKey;
    [[self window] flushWindow];
 }
 
+extern BOOL PDShiftedKeyIs(NSEvent *event,NSString *key);
+
 -(BOOL)performKeyEquivalent:(NSEvent *)event {
    NSString *characters=[event charactersIgnoringModifiers];
-   unsigned  modifiers=[event modifierFlags];
+   NSUInteger  modifiers=[event modifierFlags];
 
    if(![self isEnabled])
     return NO;
@@ -249,7 +251,11 @@ static char hasDestructiveActionKey;
    if((modifiers&(NSCommandKeyMask|NSAlternateKeyMask))==([self keyEquivalentModifierMask]&(NSCommandKeyMask|NSAlternateKeyMask))){
     NSString *key=[self keyEquivalent];
 
-    if([key isEqualToString:characters]){
+    // a button without a key does not answer a key press without characters, Control-A for one
+    BOOL shifted=(modifiers&NSShiftKeyMask) && ([self keyEquivalentModifierMask]&NSShiftKeyMask);
+
+    if([key length]>0 && ([key isEqualToString:characters] ||
+       (shifted && ([key isEqualToString:[characters lowercaseString]] || PDShiftedKeyIs(event,key))))){
      [self performClick:nil];
      return YES;
     }

@@ -140,8 +140,13 @@ static NSFont *tabFont(void)
         [_owner terminalTabsDidClose:self];
         return;
     }
+
     // the tab to the left takes over, as in the demo
-    _current = i > 0 ? i - 1 : 0;
+    if (i < _current)
+        _current--;
+    else if (i == _current)
+        _current = i > 0 ? i - 1 : 0;
+
     [self selectTab:_current];
 }
 
@@ -180,9 +185,9 @@ static NSFont *tabFont(void)
         s = [title sizeWithAttributes:a];
         [title drawAtPoint:NSMakePoint(floor(NSMidX(r) - s.width / 2), floor((BAR_H - s.height) / 2)) withAttributes:a];
         if ((NSInteger)i == _hoverClose)
-            [@"✕" drawAtPoint:NSMakePoint(NSMinX(r) + CLOSE_X, floor((BAR_H - s.height) / 2))
+            [@"×" drawAtPoint:NSMakePoint(NSMinX(r) + CLOSE_X, floor((BAR_H - s.height) / 2))
                     withAttributes:@{ NSFontAttributeName: [NSFont fontWithName:@"Inter-Regular" size:11] ?: tabFont(),
-                                      NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0 alpha:0.6] }];
+                                      NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0 alpha:0.8] }];
     }
 }
 

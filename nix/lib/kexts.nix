@@ -94,6 +94,8 @@ in
     arches = all; kc = x86; }
   { name = "IOVirtIOBlock.kext"; dir = "IOVirtIOBlock"; headers = [ "IOPCIFamily" "IOStorageFamily" "IOVirtIOFamily" ];
     arches = all; kc = x86; }
+  { name = "IOVirtIOInput.kext"; dir = "IOVirtIOInput"; headers = [ "IOHIDFamily" "IOPCIFamily" "IOVirtIOFamily" ];
+    arches = x86; kc = x86; }
   { name = "PDHyperV.kext"; dir = "PDHyperV"; headers = [ "IONetworkingFamily" "IOStorageFamily" ]; arches = x86; kc = x86; }
   # PS4 platform expert and RAM-backed root image device, only in the PS4 collection
   { name = "PDPS4PlatformExpert.kext"; dir = "PDPS4PlatformExpert"; target = "PDPS4PlatformExpert"; arches = x86; }

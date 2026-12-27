@@ -180,6 +180,7 @@ typedef NS_OPTIONS(NSUInteger, NSFileManagerItemReplacementOptions) {
 
 - (NSDictionary *)fileAttributesAtPath:(NSString *)path traverseLink:(BOOL)traverse;
 - (BOOL)isDeletableFileAtPath:(NSString *)path;
+- (BOOL)contentsEqualAtPath:(NSString *)path1 andPath:(NSString *)path2;
 - (BOOL)setAttributes:(NSDictionary *)attributes ofItemAtPath:(NSString *)path
                 error:(NSError * _Nullable * _Nullable)error;
 - (NSArray *)directoryContentsAtPath:(NSString *)path;
@@ -201,7 +202,7 @@ NS_ASSUME_NONNULL_END
 - (NSDate *)fileModificationDate;
 - (NSDate *)fileCreationDate;
 - (NSUInteger)fileSystemFileNumber;
-- (NSUInteger)fileSystemNumber;
+- (NSInteger)fileSystemNumber;
 - (BOOL)fileIsImmutable;
 - (BOOL)fileIsAppendOnly;
 - (BOOL)fileExtensionHidden;

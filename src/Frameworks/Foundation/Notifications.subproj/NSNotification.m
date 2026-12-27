@@ -12,6 +12,11 @@
 #import <Foundation/NSString.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSArray.h>
+#include <dispatch/dispatch.h>
+#ifdef __APPLE__
+#include <mach/host_notify.h>
+#include <mach/mach.h>
+#endif
 #include <objc/message.h>
 
 @implementation NSNotification
@@ -44,6 +49,11 @@
     [_object release];
     [_userInfo release];
     [super dealloc];
+}
+
+// for a post from the object's own -dealloc, where a later release would run -dealloc again
+- (void)_forgetObject {
+    _object = nil;
 }
 
 - (NSString *)name {
@@ -99,6 +109,43 @@ OBJC_EXPORT id objc_loadWeakRetained(id *location);
 
 @end
 
+#ifdef __APPLE__
+// the kernel tells once that the clock was set, and has to be asked again after each time
+static void askForClockChange(mach_port_t port) {
+    mach_port_t host = mach_host_self();
+
+    host_request_notification(host, HOST_NOTIFY_CALENDAR_CHANGE, port);
+    mach_port_deallocate(mach_task_self(), host);
+}
+
+static void watchClock(void) {
+    static dispatch_once_t once;
+
+    dispatch_once(&once, ^{
+        mach_port_t port = MACH_PORT_NULL;
+        dispatch_source_t source;
+
+        if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port) != KERN_SUCCESS)
+            return;
+        source = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, port, 0, dispatch_get_global_queue(0, 0));
+        dispatch_source_set_event_handler(source, ^{
+            struct {
+                mach_msg_header_t header;
+                char rest[256];
+            } message;
+
+            if (mach_msg(&message.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(message), port, 0, MACH_PORT_NULL) != KERN_SUCCESS)
+                return;
+            mach_msg_destroy(&message.header);
+            askForClockChange(port);
+            [[NSNotificationCenter defaultCenter] postNotificationName:NSSystemClockDidChangeNotification object:nil];
+        });
+        dispatch_resume(source);
+        askForClockChange(port);
+    });
+}
+#endif
+
 // the observer addObserverForName:object:queue:usingBlock: returns, runs its block for each notification
 @interface NSNotificationBlockObserver : NSObject {
 @public
@@ -134,10 +181,11 @@ OBJC_EXPORT id objc_loadWeakRetained(id *location);
 
 + (NSNotificationCenter *)defaultCenter {
     static NSNotificationCenter *shared = nil;
+    static dispatch_once_t once;
 
-    if (shared == nil) {
+    dispatch_once(&once, ^{
         shared = [[self alloc] init];
-    }
+    });
     return shared;
 }
 
@@ -165,9 +213,15 @@ OBJC_EXPORT id objc_loadWeakRetained(id *location);
     // an object that cannot be referenced weakly stays a plain pointer
     entry->_zeroing = observer != nil && objc_storeWeakOrNil(&entry->_weakObserver, observer) != nil;
     entry->_selector = selector;
+#ifdef __APPLE__
+    if ([name isEqual:NSSystemClockDidChangeNotification])
+        watchClock();
+#endif
     entry->_name = [name copy];
     entry->_object = object;
-    [_observers addObject:entry];
+    @synchronized(_observers) {
+        [_observers addObject:entry];
+    }
     [entry release];
 }
 
@@ -183,9 +237,15 @@ OBJC_EXPORT id objc_loadWeakRetained(id *location);
     entry->_observer = observer;
     entry->_owned = observer;
     entry->_selector = @selector(_fire:);
+#ifdef __APPLE__
+    if ([name isEqual:NSSystemClockDidChangeNotification])
+        watchClock();
+#endif
     entry->_name = [name copy];
     entry->_object = object;
-    [_observers addObject:entry];
+    @synchronized(_observers) {
+        [_observers addObject:entry];
+    }
     [entry release];
     return observer;
 }
@@ -195,21 +255,23 @@ OBJC_EXPORT id objc_loadWeakRetained(id *location);
 }
 
 - (void)removeObserver:(id)observer name:(NSNotificationName)name object:(id)object {
-    NSUInteger i = [_observers count];
+    @synchronized(_observers) {
+        NSUInteger i = [_observers count];
 
-    while (i-- > 0) {
-        NSNotificationObservation *entry = [_observers objectAtIndex:i];
+        while (i-- > 0) {
+            NSNotificationObservation *entry = [_observers objectAtIndex:i];
 
-        if (entry->_observer != observer) {
-            continue;
+            if (entry->_observer != observer) {
+                continue;
+            }
+            if (name != nil && ![entry->_name isEqualToString:name]) {
+                continue;
+            }
+            if (object != nil && entry->_object != object) {
+                continue;
+            }
+            [_observers removeObjectAtIndex:i];
         }
-        if (name != nil && ![entry->_name isEqualToString:name]) {
-            continue;
-        }
-        if (object != nil && entry->_object != object) {
-            continue;
-        }
-        [_observers removeObjectAtIndex:i];
     }
 }
 
@@ -218,7 +280,12 @@ OBJC_EXPORT id objc_loadWeakRetained(id *location);
     id object = [notification object];
     /* Copy first: an observer is allowed to add or remove registrations while
      * it is being notified. */
-    NSArray *snapshot = [_observers copy];
+    NSArray *snapshot;
+
+    @synchronized(_observers) {
+        snapshot = [_observers copy];
+    }
+
     NSUInteger count = [snapshot count];
 
     for (NSUInteger i = 0; i < count; i++) {
@@ -235,7 +302,9 @@ OBJC_EXPORT id objc_loadWeakRetained(id *location);
         if (entry->_zeroing) {
             target = objc_loadWeakRetained(&entry->_weakObserver);
             if (target == nil) {
-                [_observers removeObjectIdenticalTo:entry];
+                @synchronized(_observers) {
+                    [_observers removeObjectIdenticalTo:entry];
+                }
                 continue;
             }
         }

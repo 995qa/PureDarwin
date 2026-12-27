@@ -42,6 +42,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 -(CGFloat)_expandWidth:(CGFloat)try;
 -(NSView *)_enclosingView;
 -(void)drawInRect:(NSRect)rect;
+-(void)_setVisible:(BOOL)value;
 @end
 
 @implementation NSToolbarView
@@ -106,6 +107,32 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
    return result;
 }
 
+// the visible items from first to last share width, their flexible spaces take what the others leave
+static CGFloat spreadItems(NSRect *frames,const BOOL *visible,const BOOL *flexible,NSInteger first,NSInteger last,CGFloat x,CGFloat width,BOOL trailing){
+   CGFloat   fixed=0;
+   NSInteger i,spaces=0;
+
+   for(i=first;i<last;i++){
+    if(!visible[i])
+     continue;
+    if(flexible[i])
+     spaces++;
+    else
+     fixed+=frames[i].size.width;
+   }
+   if(spaces==0 && trailing)
+    x+=MAX(0,width-fixed);
+   for(i=first;i<last;i++){
+    if(!visible[i])
+     continue;
+    if(flexible[i])
+     frames[i].size.width=MAX(0,floor((width-fixed)/spaces));
+    frames[i].origin.x=x;
+    x+=frames[i].size.width;
+   }
+   return fixed;
+}
+
 -(void)layoutViewsWithWidth:(CGFloat)desiredWidth setFrame:(BOOL)setFrame {
    NSArray  *items=[_toolbar items];
    NSInteger i,count=[items count];
@@ -143,7 +170,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
     if([identifier isEqualToString:NSToolbarFlexibleSpaceItemIdentifier])
      isFlexible[i]=YES;
-    else if(![identifier isEqualToString:NSToolbarSeparatorItemIdentifier] &&
+    else if(![item isHidden] && ![identifier isEqualToString:NSToolbarSeparatorItemIdentifier] &&
             ![identifier isEqualToString:NSToolbarSpaceItemIdentifier]){
      notSpace[i]=YES;
      totalNonSpace++;
@@ -157,7 +184,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     for(i=0;i<count;i++){
      NSToolbarItem *item=[items objectAtIndex:i];
 
-     if([item visibilityPriority]==priority){
+     if([item visibilityPriority]==priority && ![item isHidden]){
       CGFloat availableWidth=desiredWidth-consumedWidth;
 
       // if there are still items which can go in the overflow menu
@@ -222,7 +249,29 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     [self setFrame:NSMakeRect(frame.origin.x,frame.origin.y,desiredWidth,resultHeight)];
    }
 
-   CGFloat x=leftMargin;
+   CGFloat   x=leftMargin,right=desiredWidth-rightMargin-(_overflow?overflowSize.width:0);
+   NSSet    *centered=[_toolbar centeredItemIdentifiers];
+   NSInteger first=count,last=0;
+
+   for(i=0;i<count;i++){
+    if(visible[i] && [centered containsObject:[[items objectAtIndex:i] itemIdentifier]])
+     first=MIN(first,i),last=i+1;
+   }
+   if(first>=last)
+    spreadItems(frames,visible,isFlexible,0,count,x,right-x,NO);
+   else {
+    // the centred items stay in the middle until the ones beside them need the room
+    CGFloat middle=spreadItems(frames,visible,isFlexible,first,last,x,0,NO);
+    CGFloat before=spreadItems(frames,visible,isFlexible,0,first,x,0,NO);
+    CGFloat after=spreadItems(frames,visible,isFlexible,last,count,x,0,NO);
+    // the middle is the window's, a toolbar beside the title starts further right
+    CGFloat centre=[self window]!=nil?[self convertPoint:NSMakePoint(NSWidth([[self window] frame])/2,0) fromView:nil].x:desiredWidth/2;
+    CGFloat start=MAX(x+before,MIN(floor(centre-middle/2),right-after-middle));
+
+    spreadItems(frames,visible,isFlexible,0,first,x,start-x,NO);
+    spreadItems(frames,visible,isFlexible,first,last,start,middle,NO);
+    spreadItems(frames,visible,isFlexible,last,count,start+middle,right-start-middle,YES);
+   }
 
    for(i=0;i<count;i++){
     NSToolbarItem *item=[items objectAtIndex:i];
@@ -230,16 +279,14 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
      [[item _enclosingView] removeFromSuperview];
     else {
 
-     frames[i].origin.x=x;
      // centred in the band, which the window sizes for each toolbar style
      frames[i].origin.y=MAX(0,floor((NSHeight([self bounds])-frames[i].size.height)/2));
      [item _setItemViewFrame:frames[i]];
      if([item _enclosingView]!=self)
       [self addSubview:[item _enclosingView]];
         [[item _enclosingView] setToolTip:[item toolTip]];
-
-     x+=frames[i].size.width;
     }
+    [item _setVisible:visible[i]];
    }
 
    [self setNeedsDisplay:YES];
@@ -285,7 +332,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 // NSView dragging destination settings.
 // - as drop target: if decoded object is an item, then insert; if NSArray, then replace all
-- (unsigned)draggingEntered:(id <NSDraggingInfo>)sender {
+- (NSUInteger)draggingEntered:(id <NSDraggingInfo>)sender {
     if ([_toolbar customizationPaletteIsRunning]) {
         id droppedObject = [NSUnarchiver unarchiveObjectWithData:[[NSPasteboard pasteboardWithName:NSDragPboard] dataForType:NSToolbarItemIdentifierPboardType]];
 
@@ -306,7 +353,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 }
 
 // It'd be nice to do the OSX-style visual toolbar item insertion stuff
-- (unsigned)draggingUpdated:(id <NSDraggingInfo>)sender {
+- (NSUInteger)draggingUpdated:(id <NSDraggingInfo>)sender {
     return NSDragOperationCopy;
 }
 
@@ -328,7 +375,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             else {
                 NSPoint location = [self convertPoint:[sender draggingLocation] fromView:nil];
                 NSArray *subviews = [self subviews];
-                int i, count = [subviews count];
+                NSInteger i, count = [subviews count];
 
                 // Figure out what this drop "means". I figure:
                 // [ Item 0 ] [ Item 1 ] [ Item 2 ]
@@ -352,7 +399,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     return NO;
 }
 
-- (unsigned)draggingSourceOperationMaskForLocal:(BOOL)isLocal
+- (NSUInteger)draggingSourceOperationMaskForLocal:(BOOL)isLocal
 {
     return NSDragOperationCopy;
 }
@@ -362,7 +409,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     if ([_toolbar customizationPaletteIsRunning]) {
         NSPasteboard *pasteboard = [NSPasteboard pasteboardWithName:NSDragPboard];
         NSView *subview = [self hitTest:[event locationInWindow]];
-        int index = [[self subviews] indexOfObject:subview];
+        NSInteger index = [[self subviews] indexOfObject:subview];
         NSToolbarItem *item = [[[_toolbar items] objectAtIndex:index] retain];
         NSRect frame = NSMakeRect(0, 0, [subview frame].size.width + 4, [subview frame].size.height + 4);
         NSImage *image = [[[NSImage alloc] initWithSize:frame.size] autorelease];

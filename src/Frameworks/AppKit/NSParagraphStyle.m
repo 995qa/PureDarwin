@@ -118,6 +118,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
    return self;
 }
 
++ (BOOL)supportsSecureCoding
+{
+    return YES;
+}
+
 - (void)encodeWithCoder:(NSCoder *)coder
 {
         if ([coder isKindOfClass: [NSKeyedArchiver class]]) {
@@ -192,7 +197,7 @@ static inline id mutableCopyWithZone(NSParagraphStyle *self,NSZone *zone){
    return _textLists;
 }
 
--(int)headerLevel {
+-(NSInteger)headerLevel {
    return _headerLevel;
 }
 
@@ -240,11 +245,11 @@ static inline id mutableCopyWithZone(NSParagraphStyle *self,NSZone *zone){
    return _tabStops;
 }
 
--(CGFloat)hyphenationFactor {
+-(float)hyphenationFactor {
    return _hyphenationFactor;
 }
 
--(CGFloat)tighteningFactorForTruncation {
+-(float)tighteningFactorForTruncation {
    return _tighteningFactorForTruncation;
 }
 

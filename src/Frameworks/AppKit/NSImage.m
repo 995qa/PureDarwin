@@ -57,6 +57,8 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
 }
 @end
 
+NSImage *PDStandardImageNamed(NSString *name);
+
 @implementation NSImage
 
 // there are no system symbol images here, an unknown name gives nil as on macOS
@@ -72,7 +74,7 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
 +(NSArray *)imageUnfilteredFileTypes {
    NSMutableArray *result=[NSMutableArray array];
    NSArray        *allClasses=[NSImageRep registeredImageRepClasses];
-   int             i,count=[allClasses count];
+   NSInteger             i,count=[allClasses count];
 
    for(i=0;i<count;i++)
     [result addObjectsFromArray:[[allClasses objectAtIndex:i] imageUnfilteredFileTypes]];
@@ -87,7 +89,7 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
 +(NSArray *)imageUnfilteredPasteboardTypes{
    NSMutableArray *result=[NSMutableArray array];
    NSArray        *allClasses=[NSImageRep registeredImageRepClasses];
-   int             i,count=[allClasses count];
+   NSInteger             i,count=[allClasses count];
 
    for(i=0;i<count;i++)
     [result addObjectsFromArray:[[allClasses objectAtIndex:i] imageUnfilteredPasteboardTypes]];
@@ -127,7 +129,7 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
     return image;
    if(image==nil){
     NSArray *bundles=[self _checkBundles];
-    int      i,count=[bundles count];
+    NSInteger      i,count=[bundles count];
 
     for(i=0;i<count;i++){
      NSBundle *bundle=[bundles objectAtIndex:i];
@@ -154,8 +156,15 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
    if(image==nil && [name isEqualToString:NSImageNameApplicationIcon])
     image=[NSApp applicationIconImage];
 
+   if(image==nil && (image=PDStandardImageNamed(name))!=nil)
+    [[self allImages] setObject:image forKey:name];
+
   // Cocoa AppKit always returns the same shared cached image
    return image;
+}
+
++(BOOL)supportsSecureCoding {
+   return YES;
 }
 
 -(void)encodeWithCoder:(NSCoder *)coder {
@@ -320,8 +329,9 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
 }
 
 -(NSSize)size {
-   if(_size.width==0.0 && _size.height==0.0){
-    int i,count=[_representations count];
+   // SWT creates its images with a size of -1, that counts as not set
+   if(_size.width<=0.0 && _size.height<=0.0){
+    NSInteger i,count=[_representations count];
     NSSize  largestSize=NSMakeSize(0,0);
 
     for(i=0;i<count;i++){
@@ -471,7 +481,7 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
 }
 
 -(void)addRepresentations:(NSArray *)array {
-   int i,count=[array count];
+   NSInteger i,count=[array count];
 
    for(i=0;i<count;i++)
     [self addRepresentation:[array objectAtIndex:i]];
@@ -482,7 +492,7 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
 }
 
 -(NSCachedImageRep *)_cachedImageRepCreateIfNeeded {
-   int count=[_representations count];
+   NSInteger count=[_representations count];
 
    while(--count>=0){
     NSCachedImageRep *check=[_representations objectAtIndex:count];
@@ -503,7 +513,7 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
 }
 
 -(NSImageRep *)_bestUncachedRepresentationForDevice:(NSDictionary *)device {
-   int i,count=[_representations count];
+   NSInteger i,count=[_representations count];
 
    for(i=0;i<count;i++){
     NSImageRep *check=[_representations objectAtIndex:i];
@@ -518,7 +528,7 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
 }
 
 -(NSImageRep *)_bestUncachedFallbackCachedRepresentationForDevice:(NSDictionary *)device size:(NSSize)size {
-   int i,count=[_representations count];
+   NSInteger i,count=[_representations count];
    NSImageRep *best=nil;
 
    size.width=ABS(size.width);
@@ -580,7 +590,7 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
     device=[[NSGraphicsContext currentContext] deviceDescription];
 
    if([device objectForKey:NSDeviceIsPrinter]!=nil){
-    int i,count=[_representations count];
+    NSInteger i,count=[_representations count];
 
     for(i=0;i<count;i++){
      NSImageRep *check=[_representations objectAtIndex:i];
@@ -668,7 +678,7 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
    return [self TIFFRepresentationUsingCompression:NSTIFFCompressionNone factor:0.0];
 }
 
--(NSData *)TIFFRepresentationUsingCompression:(NSTIFFCompression)compression factor:(CGFloat)factor {
+-(NSData *)TIFFRepresentationUsingCompression:(NSTIFFCompression)compression factor:(float)factor {
    NSMutableArray *bitmaps=[NSMutableArray array];
 
         for(NSImageRep *check in _representations){
@@ -999,7 +1009,7 @@ static NSMutableArray *focusOuterStack(void) {
         return [self pathForResource:baseName ofType:extension];
     }
    NSArray *types=[NSImage imageFileTypes];
-   int      i,count=[types count];
+   NSInteger      i,count=[types count];
 
    for(i=0;i<count;i++){
     NSString *type=[types objectAtIndex:i];

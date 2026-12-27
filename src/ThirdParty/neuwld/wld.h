@@ -170,6 +170,11 @@ struct wld_buffer {
 	enum wld_format format;
 	pixman_region32_t damage;
 	void *map;
+	uint64_t dirty_seq;
+	bool dirty_full;
+	pixman_region32_t dirty_region;
+	uint64_t surface_id;
+	uint64_t surface_seq;
 };
 
 bool wld_map(struct wld_buffer *buffer);
@@ -183,6 +188,9 @@ void wld_buffer_add_exporter(struct wld_buffer *buffer,
 
 void wld_buffer_add_destructor(struct wld_buffer *buffer,
                                struct wld_destructor *destructor);
+
+void wld_buffer_mark_dirty(struct wld_buffer *buffer,
+                           const pixman_region32_t *damage);
 
 /**
  * Increase the reference count of a buffer.
@@ -262,11 +270,18 @@ void wld_blend_region(struct wld_renderer *renderer,
 void wld_blur_region(struct wld_renderer *renderer,
                      pixman_region32_t *region, uint32_t radius);
 
-/* blends buffer through a rounded rectangle of its own size, so the corners outside radius stay what was below */
+/* draws buffer magnified: target pixel x, y shows buffer pixel (x + offset_x) / scale, (y + offset_y) / scale.
+ * Pixels stay sharp, only a target pixel that straddles two of them mixes both. The buffer may be one this
+ * renderer drew into. False when the renderer cannot do it, nothing is drawn then */
+bool wld_draw_scaled(struct wld_renderer *renderer, struct wld_buffer *buffer, float scale,
+                     int32_t offset_x, int32_t offset_y, pixman_region32_t *region, bool blend);
+
+/* blends buffer through the rounded rectangle x, y, w, h of the target, so what is outside it stays what was below */
 void wld_blend_region_rounded(struct wld_renderer *renderer,
                               struct wld_buffer *buffer,
                               int32_t dst_x, int32_t dst_y,
-                              pixman_region32_t *region, uint32_t radius);
+                              pixman_region32_t *region,
+                              int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t radius);
 
 /* a soft black shadow under the w x h rectangle at x, y with rounded corners, drawn inside region */
 void wld_draw_shadow(struct wld_renderer *renderer, pixman_region32_t *region,

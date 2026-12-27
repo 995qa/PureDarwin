@@ -22,20 +22,17 @@
 }:
 
 let
+  swiftRelease = import ./swift-release.nix;
+  swiftSources = swiftRelease.sources fetchFromGitHub;
   arch = if lib.hasPrefix "arm64" targetTriple then "arm64" else "x86_64";
   platdef = lib.optionalString (arch == "arm64") "-Xcc -DXNU_PLATFORM_MacOSX=1";
   # one program per source file, named after it
   programs = [ "counter" "form" "todo" "notes" "navdemo" "layout-checks" "hostwin" "mactor" "charts-checks" ];
-  swiftSrc = fetchFromGitHub {
-    owner = "swiftlang";
-    repo = "swift";
-    rev = "swift-6.3.3-RELEASE";
-    hash = "sha256-7/jT/U0sOsr4iWnCluyUWjnD/XH5CnPyAG9EQ+Nq+tI=";
-  };
+  swiftSrc = swiftSources.swift;
 in
 stdenv.mkDerivation {
   pname = "puredarwin-swiftui-samples";
-  version = "6.3.3";
+  inherit (swiftRelease) version;
 
   dontUnpack = true;
   dontFixup = true;

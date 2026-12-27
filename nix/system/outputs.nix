@@ -9,7 +9,7 @@ let
     imageVirtioDrmBuild isDarwin kcGpuBuild kcNvidiaBuild kextBuilds lib libdrmAmdgpuBuild libelfBuild linuxApps
     linuxPackages mesaAmdgpuBuild mesaGpuBuild mesaVenusDrmBuild mkAmdgpuFirmware mkSecureBootImage
     mkSecureBootImageUnsigned nixPortPackages nouveauFirmware nouveauFirmwareGm20b nvUvmBuild nvidia580 pd
-    pdnvprobeBuild pdnvvkBuild pdresBuild pkgs probePackages radeonFirmware system testImageNames xnu-loader;
+    pdnvprobeBuild pdnvvkBuild pdpolyglotA64Packages pdresBuild pkgs probePackages radeonFirmware system testImageNames xnu-loader;
 in
 rec {
   # everything the flake builds, sorted into the outputs by nix/outputs.nix
@@ -62,7 +62,7 @@ rec {
     kc-nvidia = kcNvidiaBuild;
     amdgpu-firmware-default = mkAmdgpuFirmware [ "granite-ridge" "mendocino" "navi10" "navi12" "navi14" "navi21" "navi22" "navi23" "navi24" "renoir" "rembrandt" ];
     amdgpu-firmware-all = mkAmdgpuFirmware "all";
-  } // commonPackages // arm64Packages // probePackages // removeAttrs linuxPackages (lib.attrValues testImageNames) // {
+  } // commonPackages // arm64Packages // probePackages // pdpolyglotA64Packages // removeAttrs linuxPackages (lib.attrValues testImageNames) // {
     # the one x86 image: every gpu and wifi driver, BIOS, 64-bit and 32-bit UEFI on the same disk
     image = imageGpuBuild;
     image-sb = mkSecureBootImage imageGpuBuild;
@@ -73,7 +73,7 @@ rec {
     image-virtio-drm = imageVirtioDrmBuild;
     # the same plus the Onyx2D GLES test programs (o2test, calayer-golden) under /usr/local/libexec/o2tests, for benchmarks in a VM
     image-virtio-drm-o2tests = imageVirtioDrmBuild.override (old: { extraPackages = old.extraPackages ++ [ pd.x86_64.o2gles-tests ]; });
-    # the same with NVIDIA's 580 driver for Maxwell to Volta
+    # NVIDIA 580 defaults to Maxwell through Volta. pdnv_gsp=1 also permits Turing through Ada.
     image-nvidia = imageNvidiaBuild;
   }
     // lib.filterAttrs (_: lib.isDerivation) nixPortPackages

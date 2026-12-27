@@ -42,6 +42,7 @@
 
 #include <assert.h>
 #include <math.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,6 +59,52 @@ static struct {
 	bool active;
 } cursor_images[6];
 
+bool
+pointer_hold_motion(struct pointer *pointer)
+{
+	struct pollfd socket = { .events = POLLOUT };
+
+	if (!pointer->focus.client)
+		return false;
+	socket.fd = wl_client_get_fd(pointer->focus.client);
+	if (poll(&socket, 1, 0) != 0)
+		return false;
+	wl_event_source_timer_update(pointer->motion.timer, 50);
+	return true;
+}
+
+void
+pointer_send_held_motion(struct pointer *pointer)
+{
+	struct wl_resource *resource;
+	bool relative;
+
+	if (!pointer)
+		return;
+	relative = pointer_constraints_send_held(pointer);
+	if (!pointer->motion.held && !relative)
+		return;
+	wl_resource_for_each(resource, &pointer->focus.active)
+	{
+		if (pointer->motion.held)
+			wl_pointer_send_motion(resource, pointer->motion.time, pointer->motion.x, pointer->motion.y);
+		if (wl_resource_get_version(resource) >= WL_POINTER_FRAME_SINCE_VERSION)
+			wl_pointer_send_frame(resource);
+	}
+	pointer->motion.held = false;
+}
+
+// the client may start reading again with the mouse at rest
+static int
+retry_held_motion(void *data)
+{
+	struct pointer *pointer = data;
+
+	if (!pointer_hold_motion(pointer))
+		pointer_send_held_motion(pointer);
+	return 0;
+}
+
 EXPORT void
 swc_pointer_send_button(uint32_t time, uint32_t button, uint32_t state)
 {
@@ -69,6 +116,7 @@ swc_pointer_send_button(uint32_t time, uint32_t button, uint32_t state)
 		return;
 	}
 
+	pointer_send_held_motion(pointer);
 	serial = wl_display_next_serial(swc.display);
 	wl_resource_for_each(resource, &pointer->focus.active)
 	    wl_pointer_send_button(resource, serial, time, button, state);
@@ -93,6 +141,7 @@ swc_pointer_send_axis(uint32_t time, uint32_t axis, int32_t value120)
 		return;
 	}
 
+	pointer_send_held_motion(pointer);
 	value = wl_fixed_from_double((double)value120 / 120.0);
 
 	wl_resource_for_each(resource, &pointer->focus.active)
@@ -155,12 +204,16 @@ static void
 leave(struct input_focus_handler *handler, struct wl_list *resources,
       struct compositor_view *view)
 {
+	struct pointer *pointer = wl_container_of(handler, pointer, focus_handler);
 	struct wl_resource *resource;
 	uint32_t serial;
 
 	// a view whose surface is gone has no client left to tell
-	if (!view || !view->surface)
+	if (!view || !view->surface) {
+		pointer->motion.held = false;
 		return;
+	}
+	pointer_send_held_motion(pointer);
 	serial = wl_display_next_serial(swc.display);
 	wl_resource_for_each(resource, resources)
 	    wl_pointer_send_leave(resource, serial, view->surface->resource);
@@ -183,6 +236,104 @@ update(struct view *view)
 	return true;
 }
 
+static void
+place_hotspot(struct pointer *pointer)
+{
+	// the middle of the pixel the owner named
+	pointer->cursor.hotspot.x = (int32_t)floorf((pointer->cursor.image_hotspot.x + 0.5f) * pointer->cursor.scale);
+	pointer->cursor.hotspot.y = (int32_t)floorf((pointer->cursor.image_hotspot.y + 0.5f) * pointer->cursor.scale);
+}
+
+#ifndef ENABLE_DRM
+// a cubic through four neighbours keeps the outline of a small image crisp
+static void
+cubic_weights(float t, float w[4])
+{
+	w[0] = ((-0.5f * t + 1) * t - 0.5f) * t;
+	w[1] = (1.5f * t - 2.5f) * t * t + 1;
+	w[2] = ((-1.5f * t + 2) * t + 0.5f) * t;
+	w[3] = (0.5f * t - 0.5f) * t * t;
+}
+
+static void
+enlarge(uint32_t *out, uint32_t width, uint32_t height, const struct wld_buffer *in, uint32_t in_width, uint32_t in_height,
+        float scale)
+{
+	for (uint32_t y = 0; y < height; y++) {
+		float fy = (y + 0.5f) / scale - 0.5f, wy[4];
+		int32_t y0 = (int32_t)floorf(fy);
+
+		cubic_weights(fy - y0, wy);
+		for (uint32_t x = 0; x < width; x++) {
+			float fx = (x + 0.5f) / scale - 0.5f, wx[4], sum[4] = { 0 };
+			int32_t x0 = (int32_t)floorf(fx), c[4];
+
+			cubic_weights(fx - x0, wx);
+			for (int j = 0; j < 4; j++) {
+				int32_t sy = y0 - 1 + j;
+
+				if (sy < 0 || sy >= (int32_t)in_height)
+					continue;
+				for (int i = 0; i < 4; i++) {
+					int32_t sx = x0 - 1 + i;
+					uint32_t p;
+
+					if (sx < 0 || sx >= (int32_t)in_width)
+						continue;
+					p = ((const uint32_t *)((const uint8_t *)in->map + (size_t)sy * in->pitch))[sx];
+					for (int k = 0; k < 4; k++)
+						sum[k] += wx[i] * wy[j] * (p >> (8 * k) & 0xff);
+				}
+			}
+			c[3] = (int32_t)lroundf(MAX(0, MIN(sum[3], 255)));
+			// premultiplied, so no colour may pass its alpha
+			for (int k = 0; k < 3; k++)
+				c[k] = (int32_t)lroundf(MAX(0, MIN(sum[k], (float)c[3])));
+			out[y * width + x] = (uint32_t)c[3] << 24 | (uint32_t)c[2] << 16 | (uint32_t)c[1] << 8 | (uint32_t)c[0];
+		}
+	}
+}
+
+// makes cursor.buffer the image at the wanted size, the image itself when there is no larger one
+static void
+size_cursor(struct pointer *pointer, uint32_t in_width, uint32_t in_height)
+{
+	struct wld_buffer *image = pointer->cursor.image, *copy, *old = pointer->cursor.enlarged;
+	float scale = pointer->cursor.scale;
+	union wld_object object;
+	uint32_t width, height;
+
+	pointer->cursor.buffer = image;
+	pointer->cursor.enlarged = NULL;
+	in_width = MIN(in_width, image->width);
+	in_height = MIN(in_height, image->height);
+	if (scale == 1 || in_width == 0 || in_height == 0 || !wld_map(image))
+		goto done;
+	width = (uint32_t)ceilf(in_width * scale);
+	height = (uint32_t)ceilf(in_height * scale);
+	object.ptr = image->map ? malloc((size_t)width * height * 4) : NULL;
+	if (object.ptr)
+		enlarge(object.ptr, width, height, image, in_width, in_height, scale);
+	wld_unmap(image);
+	if (!object.ptr)
+		goto done;
+	copy = wld_import_buffer(swc.shm->context, WLD_OBJECT_DATA, object, width, height, WLD_FORMAT_ARGB8888, width * 4);
+	pointer->cursor.enlarged = wld_create_buffer(swc.backend->context, width, height, WLD_FORMAT_ARGB8888,
+	                                             WLD_FLAG_MAP | WLD_FLAG_CURSOR);
+	if (copy && pointer->cursor.enlarged && wld_set_target_buffer(swc.shm->renderer, pointer->cursor.enlarged)) {
+		wld_copy_rectangle(swc.shm->renderer, copy, 0, 0, 0, 0, width, height);
+		wld_flush(swc.shm->renderer);
+		pointer->cursor.buffer = pointer->cursor.enlarged;
+	}
+	if (copy)
+		wld_buffer_unreference(copy);
+	free(object.ptr);
+done:
+	if (old)
+		wld_buffer_unreference(old);
+}
+#endif
+
 static int
 attach(struct view *view, struct wld_buffer *buffer)
 {
@@ -196,10 +347,10 @@ attach(struct view *view, struct wld_buffer *buffer)
 		return 0;
 	}
 
-	wld_set_target_buffer(swc.shm->renderer, pointer->cursor.buffer);
+	wld_set_target_buffer(swc.shm->renderer, pointer->cursor.image);
 	wld_fill_rectangle(swc.shm->renderer, 0x00000000, 0, 0,
-	                   pointer->cursor.buffer->width,
-	                   pointer->cursor.buffer->height);
+	                   pointer->cursor.image->width,
+	                   pointer->cursor.image->height);
 
 	if (buffer) {
 		wld_copy_rectangle(swc.shm->renderer, buffer, 0, 0, 0, 0, buffer->width,
@@ -207,8 +358,12 @@ attach(struct view *view, struct wld_buffer *buffer)
 	}
 
 	wld_flush(swc.shm->renderer);
+#ifndef ENABLE_DRM
+	size_cursor(pointer, buffer ? buffer->width : 0, buffer ? buffer->height : 0);
+#endif
 
 #if defined(PD_VIRTIO_CURSOR) || defined(ENABLE_DARWIN_FB)
+	bool hw_cursor_was_active = fb_hardware_cursor_active();
 	if (buffer)
 		(void)fb_set_hardware_cursor(pointer->cursor.buffer,
 		                            pointer->cursor.hotspot.x,
@@ -226,7 +381,8 @@ attach(struct view *view, struct wld_buffer *buffer)
 
 	/* TODO: Send an early release to the buffer */
 
-	if (view_set_size_from_buffer(view, buffer)) {
+	if (view_set_size(view, buffer ? (uint32_t)ceilf(buffer->width * pointer->cursor.scale) : 0,
+	                  buffer ? (uint32_t)ceilf(buffer->height * pointer->cursor.scale) : 0)) {
 		view_update_screens(view);
 	}
 
@@ -238,12 +394,50 @@ attach(struct view *view, struct wld_buffer *buffer)
 	}
 #else
 	#if defined(PD_VIRTIO_CURSOR) || defined(ENABLE_DARWIN_FB)
-	if (!fb_hardware_cursor_active())
+	if (!hw_cursor_was_active || !fb_hardware_cursor_active())
 	#endif
 	compositor_damage_all();
 #endif
 
 	return 0;
+}
+
+void
+pointer_set_scale(struct pointer *pointer, float scale)
+{
+#ifndef ENABLE_DRM
+	struct view *view = &pointer->cursor.view;
+
+	scale = scale < 1 ? 1 : scale > 4 ? 4 : scale;
+	if (scale == pointer->cursor.scale)
+		return;
+	pointer->cursor.scale = scale;
+	place_hotspot(pointer);
+	// the image is still there, a client draws its cursor only once
+	size_cursor(pointer, view->buffer ? view->buffer->width : 0, view->buffer ? view->buffer->height : 0);
+	if (view->buffer)
+		view_set_size(view, (uint32_t)ceilf(view->buffer->width * scale), (uint32_t)ceilf(view->buffer->height * scale));
+	view_set_position(view, wl_fixed_to_int(pointer->x) - pointer->cursor.hotspot.x,
+	                  wl_fixed_to_int(pointer->y) - pointer->cursor.hotspot.y);
+	view_update_screens(view);
+	pointer_refresh_cursor(pointer);
+	compositor_damage_all();
+#endif
+}
+
+void
+pointer_refresh_cursor(struct pointer *pointer)
+{
+#if defined(PD_VIRTIO_CURSOR) || defined(ENABLE_DARWIN_FB)
+	struct view *view = &pointer->cursor.view;
+
+	(void)fb_set_hardware_cursor(view->buffer ? pointer->cursor.buffer : NULL,
+	                            pointer->cursor.hotspot.x,
+	                            pointer->cursor.hotspot.y);
+	fb_move_hardware_cursor(view->geometry.x, view->geometry.y,
+	                        pointer->cursor.hotspot.x,
+	                        pointer->cursor.hotspot.y);
+#endif
 }
 
 static bool
@@ -385,13 +579,11 @@ swc_clear_cursor_image(enum swc_cursor_kind kind)
 	apply_cursor_override(pointer);
 }
 
-void
-pointer_set_cursor(struct pointer *pointer, uint32_t id)
+// the picture of a cursor, an image set with swc_set_cursor_image replaces the arrow
+static const uint32_t *
+cursor_picture(uint32_t id, uint32_t *width, uint32_t *height, int32_t *hotspot_x, int32_t *hotspot_y)
 {
-	struct cursor *cursor = &cursor_metadata[id];
-	const uint32_t *data = cursor_data;
-	union wld_object object = {.ptr = &cursor_data[cursor->offset]};
-	struct wld_buffer *buffer;
+	const struct cursor *cursor = &cursor_metadata[id];
 
 	if (id == cursor_left_ptr) {
 		enum swc_cursor_kind kind = cursor_override;
@@ -400,18 +592,35 @@ pointer_set_cursor(struct pointer *pointer, uint32_t id)
 		}
 
 		if (cursor_images[kind].active) {
-			static struct cursor custom_cursor;
-			custom_cursor.width = (int)cursor_images[kind].width;
-			custom_cursor.height = (int)cursor_images[kind].height;
-			custom_cursor.hotspot_x = (int)cursor_images[kind].hotspot_x;
-			custom_cursor.hotspot_y = (int)cursor_images[kind].hotspot_y;
-			custom_cursor.offset = 0;
-
-			cursor = &custom_cursor;
-			data = cursor_images[kind].data;
-			object.ptr = (void *)data;
+			*width = cursor_images[kind].width;
+			*height = cursor_images[kind].height;
+			*hotspot_x = cursor_images[kind].hotspot_x;
+			*hotspot_y = cursor_images[kind].hotspot_y;
+			return cursor_images[kind].data;
 		}
 	}
+	*width = cursor->width;
+	*height = cursor->height;
+	*hotspot_x = cursor->hotspot_x;
+	*hotspot_y = cursor->hotspot_y;
+	return &cursor_data[cursor->offset];
+}
+
+const uint32_t *
+pointer_arrow(uint32_t *width, uint32_t *height, int32_t *hotspot_x, int32_t *hotspot_y)
+{
+	return cursor_picture(cursor_left_ptr, width, height, hotspot_x, hotspot_y);
+}
+
+void
+pointer_set_cursor(struct pointer *pointer, uint32_t id)
+{
+	uint32_t width, height;
+	int32_t hotspot_x, hotspot_y;
+	union wld_object object;
+	struct wld_buffer *buffer;
+
+	object.ptr = (void *)cursor_picture(id, &width, &height, &hotspot_x, &hotspot_y);
 
 	if (pointer->cursor.internal_buffer) {
 		wld_buffer_unreference(pointer->cursor.internal_buffer);
@@ -423,16 +632,41 @@ pointer_set_cursor(struct pointer *pointer, uint32_t id)
 	}
 
 	buffer = wld_import_buffer(swc.shm->context, WLD_OBJECT_DATA, object,
-	                           cursor->width, cursor->height,
-	                           WLD_FORMAT_ARGB8888, cursor->width * 4);
+	                           width, height,
+	                           WLD_FORMAT_ARGB8888, width * 4);
 	if (!buffer) {
 		WARNING("Failed to create cursor buffer\n");
 	}
 	pointer->cursor.internal_buffer = buffer;
-	pointer->cursor.hotspot.x = cursor->hotspot_x;
-	pointer->cursor.hotspot.y = cursor->hotspot_y;
+	pointer->cursor.image_hotspot.x = hotspot_x;
+	pointer->cursor.image_hotspot.y = hotspot_y;
+	place_hotspot(pointer);
 	update_cursor(pointer);
 	view_attach(&pointer->cursor.view, buffer);
+}
+
+void
+pointer_set_edge_cursor(struct pointer *pointer, uint32_t edges)
+{
+	uint32_t id = cursor_left_ptr;
+
+	if (edges == (SWC_WINDOW_EDGE_TOP | SWC_WINDOW_EDGE_LEFT))
+		id = cursor_top_left_corner;
+	else if (edges == (SWC_WINDOW_EDGE_TOP | SWC_WINDOW_EDGE_RIGHT))
+		id = cursor_top_right_corner;
+	else if (edges == (SWC_WINDOW_EDGE_BOTTOM | SWC_WINDOW_EDGE_LEFT))
+		id = cursor_bottom_left_corner;
+	else if (edges == (SWC_WINDOW_EDGE_BOTTOM | SWC_WINDOW_EDGE_RIGHT))
+		id = cursor_bottom_right_corner;
+	else if (edges == SWC_WINDOW_EDGE_TOP)
+		id = cursor_top_side;
+	else if (edges == SWC_WINDOW_EDGE_BOTTOM)
+		id = cursor_bottom_side;
+	else if (edges == SWC_WINDOW_EDGE_LEFT)
+		id = cursor_left_side;
+	else if (edges == SWC_WINDOW_EDGE_RIGHT)
+		id = cursor_right_side;
+	pointer_set_cursor(pointer, id);
 }
 
 static bool
@@ -454,6 +688,13 @@ client_handle_motion(struct pointer_handler *handler, uint32_t time,
 	           pointer->focus.view->buffer_offset_y;
 	sx = x - wl_fixed_from_int(origin_x);
 	sy = y - wl_fixed_from_int(origin_y);
+	pointer->motion.held = pointer_hold_motion(pointer);
+	if (pointer->motion.held) {
+		pointer->motion.time = time;
+		pointer->motion.x = sx;
+		pointer->motion.y = sy;
+		return false;
+	}
 	wl_resource_for_each(resource, &pointer->focus.active)
 	    wl_pointer_send_motion(resource, time, sx, sy);
 	return true;
@@ -470,6 +711,7 @@ client_handle_button(struct pointer_handler *handler, uint32_t time,
 		return false;
 	}
 
+	pointer_send_held_motion(pointer);
 	wl_resource_for_each(resource, &pointer->focus.active)
 	    wl_pointer_send_button(resource, button->press.serial, time,
 	                           button->press.value, state);
@@ -490,6 +732,7 @@ client_handle_axis(struct pointer_handler *handler, uint32_t time,
 		return false;
 	}
 
+	pointer_send_held_motion(pointer);
 	if (pointer->client_axis_source != -1) {
 		assert(pointer->client_axis_source == source);
 		source = -1;
@@ -552,6 +795,10 @@ pointer_initialize(struct pointer *pointer)
 	pointer->client_handler.frame = client_handle_frame;
 	pointer->client_handler.pending = false;
 	pointer->client_axis_source = -1;
+	pointer->motion.held = false;
+	pointer->motion.timer = wl_event_loop_add_timer(swc.event_loop, retry_held_motion, pointer);
+	if (!pointer->motion.timer)
+		return false;
 	wl_list_init(&pointer->handlers);
 	wl_list_insert(&pointer->handlers, &pointer->client_handler.link);
 	wl_array_init(&pointer->buttons);
@@ -559,7 +806,9 @@ pointer_initialize(struct pointer *pointer)
 	view_initialize(&pointer->cursor.view, &view_impl);
 	pointer->cursor.surface = NULL;
 	pointer->cursor.destroy_listener.notify = &handle_cursor_surface_destroy;
-	pointer->cursor.buffer = wld_create_buffer(
+	pointer->cursor.scale = 1;
+	pointer->cursor.enlarged = NULL;
+	pointer->cursor.image = pointer->cursor.buffer = wld_create_buffer(
 	    swc.backend->context, swc.backend->cursor_width,
 	    swc.backend->cursor_height,
 	    WLD_FORMAT_ARGB8888, WLD_FLAG_MAP | WLD_FLAG_CURSOR);
@@ -586,6 +835,7 @@ pointer_initialize(struct pointer *pointer)
 void
 pointer_finalize(struct pointer *pointer)
 {
+	wl_event_source_remove(pointer->motion.timer);
 	input_focus_finalize(&pointer->focus);
 	pixman_region32_fini(&pointer->region);
 }
@@ -641,6 +891,7 @@ set_cursor(struct wl_client *client, struct wl_resource *resource,
 {
 	struct pointer *pointer = wl_resource_get_user_data(resource);
 	struct surface *surface;
+	int32_t old_x = pointer->cursor.hotspot.x, old_y = pointer->cursor.hotspot.y;
 
 	(void)serial;
 
@@ -662,14 +913,18 @@ set_cursor(struct wl_client *client, struct wl_resource *resource,
 	surface =
 	    surface_resource ? wl_resource_get_user_data(surface_resource) : NULL;
 	pointer->cursor.surface = surface;
-	pointer->cursor.hotspot.x = hotspot_x;
-	pointer->cursor.hotspot.y = hotspot_y;
+	pointer->cursor.image_hotspot.x = hotspot_x;
+	pointer->cursor.image_hotspot.y = hotspot_y;
+	place_hotspot(pointer);
 
 	if (surface) {
 		surface_set_view(surface, &pointer->cursor.view);
 		wl_resource_add_destroy_listener(surface->resource,
 		                                 &pointer->cursor.destroy_listener);
 		update_cursor(pointer);
+		// the image can come before its hot spot, a card that has both still holds the old one
+		if (pointer->cursor.hotspot.x != old_x || pointer->cursor.hotspot.y != old_y)
+			pointer_refresh_cursor(pointer);
 	} else {
 		view_attach(&pointer->cursor.view, NULL);
 	}
@@ -755,6 +1010,7 @@ pointer_handle_button(struct pointer *pointer, uint32_t time, uint32_t value,
 		button->press.value = value;
 		button->press.serial = serial;
 		button->handler = NULL;
+		button->taken = false;
 
 		wl_list_for_each(handler, &pointer->handlers, link)
 		{
@@ -962,6 +1218,17 @@ accel_apply(struct pointer *pointer, uint32_t time, wl_fixed_t dx, wl_fixed_t dy
 		        wl_fixed_to_double(*ox), wl_fixed_to_double(*oy));
 }
 
+static void
+set_relative(struct pointer *pointer, bool relative)
+{
+#ifdef ENABLE_DARWIN_FB
+	if (fb_set_cursor_relative(relative)) {
+		pointer_refresh_cursor(pointer);
+		compositor_damage_all();
+	}
+#endif
+}
+
 // the deltas go out before clipping, so relative motion keeps coming at the screen edge;
 // relative-pointer clients get the raw deltas, the cursor moves by the accelerated ones
 void
@@ -970,7 +1237,20 @@ pointer_handle_relative_motion(struct pointer *pointer, uint32_t time,
 {
 	wl_fixed_t ax, ay, x, y;
 
-	accel_apply(pointer, time, dx, dy, &ax, &ay);
+	set_relative(pointer, true);
+#ifdef PD_VIRTIO_CURSOR
+	// QEMU shows the host pointer as the guest cursor and has already accelerated it, the
+	// cursor has to move by exactly the deltas QEMU sent or the two positions part
+	if (fb_hardware_cursor_active()) {
+		ax = dx;
+		ay = dy;
+		accel_setup(time);
+		if (accel.trace)
+			fprintf(stderr, "pointer-raw: t=%u d=(%d,%d) at=(%d,%d)\n", time, wl_fixed_to_int(dx),
+			        wl_fixed_to_int(dy), wl_fixed_to_int(pointer->x), wl_fixed_to_int(pointer->y));
+	} else
+#endif
+		accel_apply(pointer, time, dx, dy, &ax, &ay);
 	x = pointer->x + ax;
 	y = pointer->y + ay;
 
@@ -985,6 +1265,7 @@ pointer_handle_absolute_motion(struct pointer *pointer, uint32_t time,
 	wl_fixed_t dx = pointer->device_valid ? x - pointer->device_x : x - pointer->x;
 	wl_fixed_t dy = pointer->device_valid ? y - pointer->device_y : y - pointer->y;
 
+	set_relative(pointer, false);
 	pointer->device_x = x;
 	pointer->device_y = y;
 	pointer->device_valid = true;

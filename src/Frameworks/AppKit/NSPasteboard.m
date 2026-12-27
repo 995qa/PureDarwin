@@ -33,6 +33,8 @@ NSString * const NSColorPboardType=@"NSColorPboardType";
 NSString * const NSFileContentsPboardType=@"NSFileContentsPboardType";
 NSString * const NSFilenamesPboardType=@"NSFilenamesPboardType";
 NSString * const NSFontPboardType=@"NSFontPboardType";
+NSString * const NSInkTextPboardType=@"NSInkTextPboardType";
+NSString * const NSMultipleTextSelectionPboardType=@"NSMultipleTextSelectionPboardType";
 NSString * const NSPDFPboardType=@"NSPDFPboardType";
 NSString * const NSPICTPboardType=@"NSPICTPboardType";
 NSString * const NSPostScriptPboardType=@"NSPostScriptPboardType";
@@ -67,6 +69,7 @@ static NSString *PDCanonicalType(NSString *type) {
      NSPasteboardTypeFont,NSFontPboardType,
      NSPasteboardTypeRuler,NSRulerPboardType,
      NSPasteboardTypeColor,NSColorPboardType,
+     NSPasteboardTypeMultipleTextSelection,NSMultipleTextSelectionPboardType,
      nil];
 
    NSString *modern=(type!=nil)?[legacy objectForKey:type]:nil;
@@ -90,6 +93,7 @@ static NSString *PDLegacyType(NSString *type) {
      NSFontPboardType,NSPasteboardTypeFont,
      NSRulerPboardType,NSPasteboardTypeRuler,
      NSColorPboardType,NSPasteboardTypeColor,
+     NSMultipleTextSelectionPboardType,NSPasteboardTypeMultipleTextSelection,
      nil];
    return [aliases objectForKey:type];
 }
@@ -381,7 +385,7 @@ static void PDSendSelection(const char *mimeType,int fd) {
    return _name;
 }
 
--(int)changeCount {
+-(NSInteger)changeCount {
    [self _pdSyncFromSystem];
    return _changeCount;
 }
@@ -475,7 +479,7 @@ static void PDSendSelection(const char *mimeType,int fd) {
    return [self declareTypes:[NSArray array] owner:nil];
 }
 
--(int)declareTypes:(NSArray *)types owner:(id)owner {
+-(NSInteger)declareTypes:(NSArray *)types owner:(id)owner {
    if(_owner!=nil && _owner!=owner &&
       [_owner respondsToSelector:@selector(pasteboardChangedOwner:)])
     [_owner pasteboardChangedOwner:self];
@@ -489,7 +493,7 @@ static void PDSendSelection(const char *mimeType,int fd) {
    return [self addTypes:types owner:owner];
 }
 
--(int)addTypes:(NSArray *)types owner:(id)owner {
+-(NSInteger)addTypes:(NSArray *)types owner:(id)owner {
    _owner=owner;
 
    for(NSString *type in types){

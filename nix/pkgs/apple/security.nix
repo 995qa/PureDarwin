@@ -8,13 +8,16 @@
 , openssl
 , libz
 , libcxxDylib
+# headers and link stub only (build.nix libSystemHeadersOnly), the scope passes the stub where there is one
+, libSystem
 , perl
 , src
 , pname ? "puredarwin-security"
-# Set both together for the arm64 flavour, the same way DiskArbitration and
+# Set puredarwinArch with its cross toolchain for arm64 or riscv64, the same way DiskArbitration and
 # SystemConfiguration select their architecture.
 , puredarwinArch ? null
 , arm64CrossToolchain ? null
+, riscv64CrossToolchain ? null
 }:
 
 let
@@ -40,6 +43,8 @@ in
   enableUserspace = false;
   installUserland = false;
   installKernel = false;
+  prebuiltLibSystem = libSystem;
+  libSystemHeadersOnly = true;
   extraCmakeFlags = [
     "-DPUREDARWIN_ENABLE_SECURITY=ON"
     "-DPUREDARWIN_COREFOUNDATION_PREFIX=${corefoundation}"
@@ -52,6 +57,8 @@ in
   ];
 } // lib.optionalAttrs (puredarwinArch != null) {
   inherit puredarwinArch arm64CrossToolchain;
+} // lib.optionalAttrs (riscv64CrossToolchain != null) {
+  inherit riscv64CrossToolchain;
 })).overrideAttrs (old: {
   # Apple's CDSA generators are perl scripts
   nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ perl ];

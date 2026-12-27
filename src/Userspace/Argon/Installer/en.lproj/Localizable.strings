@@ -101,9 +101,6 @@
 "PureDarwin comes as is, without warranty of any kind. Back up anything you care about before installing." = "PureDarwin comes as is, without warranty of any kind. Back up anything you care about before installing.";
 
 /* No comment provided by engineer. */
-"The install doesn't need a network, everything comes from the install drive. Connecting now carries the network over, so the installed system joins it on first start." = "The install doesn't need a network, everything comes from the install drive. Connecting now carries the network over, so the installed system joins it on first start.";
-
-/* No comment provided by engineer. */
 "Ethernet" = "Ethernet";
 
 /* No comment provided by engineer. */
@@ -311,9 +308,6 @@
 "Pick another disk." = "Pick another disk.";
 
 /* No comment provided by engineer. */
-"Not enough free space on this disk." = "Not enough free space on this disk.";
-
-/* No comment provided by engineer. */
 "Everything on %@ is deleted." = "Everything on %@ is deleted.";
 
 /* No comment provided by engineer. */
@@ -371,3 +365,105 @@
 "Installation" = "Installation";
 
 "Wireless" = "Wireless";
+
+/* No comment provided by engineer. */
+"With a network you can choose which system to install. Without one you get the system on this drive. A network you join now is carried over to the installed system." = "With a network you can choose which system to install. Without one you get the system on this drive. A network you join now is carried over to the installed system.";
+
+/* No comment provided by engineer. */
+"System" = "System";
+
+/* No comment provided by engineer. */
+"Choose a System" = "Choose a System";
+
+/* No comment provided by engineer. */
+"The system on this drive" = "The system on this drive";
+
+/* No comment provided by engineer. */
+"Copied from here, needs no network" = "Copied from here, needs no network";
+
+/* No comment provided by engineer. */
+"Desktop" = "Desktop";
+
+/* No comment provided by engineer. */
+"The full desktop with its apps and the browser" = "The full desktop with its apps and the browser";
+
+/* No comment provided by engineer. */
+"Desktop for NVIDIA" = "Desktop for NVIDIA";
+
+/* No comment provided by engineer. */
+"The desktop with NVIDIA's own graphics driver" = "The desktop with NVIDIA's own graphics driver";
+
+/* No comment provided by engineer. */
+"Minimal" = "Minimal";
+
+/* No comment provided by engineer. */
+"A text console and the core system" = "A text console and the core system";
+
+/* No comment provided by engineer. */
+"Choose what to install. The newest version is downloaded onto the disk, its signatures are checked." = "Choose what to install. The newest version is downloaded onto the disk, its signatures are checked.";
+
+/* No comment provided by engineer. */
+"Looking for systems..." = "Looking for systems...";
+
+/* No comment provided by engineer. */
+"This can take a minute on a slow network" = "This can take a minute on a slow network";
+
+/* No comment provided by engineer. */
+"The list of systems could not be read" = "The list of systems could not be read";
+
+/* No comment provided by engineer. */
+"No network" = "No network";
+
+/* No comment provided by engineer. */
+"The server did not answer. You can install the system on this drive now and update it later." = "The server did not answer. You can install the system on this drive now and update it later.";
+
+/* No comment provided by engineer. */
+"The other systems are downloaded. Go back to connect, or install the system on this drive now and update it later." = "The other systems are downloaded. Go back to connect, or install the system on this drive now and update it later.";
+
+/* No comment provided by engineer. */
+"Try Again" = "Try Again";
+
+/* No comment provided by engineer. */
+"Sizes are what the system takes on the disk, the download is smaller." = "Sizes are what the system takes on the disk, the download is smaller.";
+
+/* No comment provided by engineer. */
+"%@ is downloaded onto it" = "%@ is downloaded onto it";
+
+/* No comment provided by engineer. */
+"Not enough room on this disk." = "Not enough room on this disk.";
+
+/* No comment provided by engineer. */
+"Upgrade" = "Upgrade";
+
+/* No comment provided by engineer. */
+"PureDarwin %@, files stay" = "PureDarwin %@, files stay";
+
+/* No comment provided by engineer. */
+"Old system" = "Old system";
+
+/* No comment provided by engineer. */
+"The new system goes into the free space, or beside the old one when there is none" = "The new system goes into the free space, or beside the old one when there is none";
+
+/* No comment provided by engineer. */
+"Your files, accounts, settings and added apps come along" = "Your files, accounts, settings and added apps come along";
+
+/* No comment provided by engineer. */
+"The old system stays on the disk until you delete it" = "The old system stays on the disk until you delete it";
+
+/* No comment provided by engineer. */
+"Before it goes on" = "Before it goes on";
+
+/* No comment provided by engineer. */
+"Go On" = "Go On";
+
+/* No comment provided by engineer. */
+"The old system was not shut down. You can quit, start it once and shut it down. Or go on, then its last changes are written to the disk first." = "The old system was not shut down. You can quit, start it once and shut it down. Or go on, then its last changes are written to the disk first.";
+
+/* No comment provided by engineer. */
+"The old system's disk has errors. It is not changed. If you go on, everything that can be read is copied, and you are told what could not be." = "The old system's disk has errors. It is not changed. If you go on, everything that can be read is copied, and you are told what could not be.";
+
+/* No comment provided by engineer. */
+"Some files could not be read and are missing in the new system, the details list them. The old system still starts. If you go on, the new one starts from now on." = "Some files could not be read and are missing in the new system, the details list them. The old system still starts. If you go on, the new one starts from now on.";
+
+/* No comment provided by engineer. */
+"The upgrade works and your files are kept. But this disk can't take later updates because its boot partition is too small. A fresh install avoids that, it erases the disk." = "The upgrade works and your files are kept. But this disk can't take later updates because its boot partition is too small. A fresh install avoids that, it erases the disk.";

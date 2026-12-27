@@ -911,13 +911,19 @@ IOMemoryDescriptorIsHighPhysical(IOOptionBits type, vm_map_t map, bool contiguou
 	       && ((addr + len - 1) >> PAGE_SHIFT) > UINT32_MAX;
 }
 
-// one physical segment from the start covers the descriptor, as a single range does
+// the same for a mapping that exists: one physical segment from the start has to cover the descriptor
 static bool
-IOMemoryDescriptorFirstSegmentCoversAll(IOMemoryDescriptor * md)
+IOMemoryDescriptorIsMappedHigh(IOMemoryDescriptor * md, IOOptionBits type, vm_map_t map)
 {
 	IOByteCount segLen = 0;
+	addr64_t addr;
 
-	return md->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone) && (segLen >= md->getLength());
+	// only device memory may be asked, getPhysicalSegment panics for RAM that is no longer wired
+	if (((kIOMemoryTypePhysical != type) && (kIOMemoryTypePhysical64 != type)) || (map != kernel_map)) {
+		return false;
+	}
+	addr = md->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone);
+	return addr && IOMemoryDescriptorIsHighPhysical(type, map, segLen >= md->getLength(), addr, md->getLength());
 }
 #endif /* __x86_64__ */
 
@@ -4244,13 +4250,13 @@ IOMemoryDescriptor::getPageCounts( IOByteCount * residentPageCount,
 }
 
 
-#if defined(__arm64__)
+#if defined(__arm64__) || defined(__riscv)
 extern "C" void dcache_incoherent_io_flush64(addr64_t pa, unsigned int count, unsigned int remaining, unsigned int *res);
 extern "C" void dcache_incoherent_io_store64(addr64_t pa, unsigned int count, unsigned int remaining, unsigned int *res);
-#else /* defined(__arm64__) */
+#else /* defined(__arm64__) || defined(__riscv) */
 extern "C" void dcache_incoherent_io_flush64(addr64_t pa, unsigned int count);
 extern "C" void dcache_incoherent_io_store64(addr64_t pa, unsigned int count);
-#endif /* defined(__arm64__) */
+#endif /* defined(__arm64__) || defined(__riscv) */
 
 static void
 SetEncryptOp(addr64_t pa, unsigned int count)
@@ -4283,7 +4289,7 @@ IOMemoryDescriptor::performOperation( IOOptionBits options,
 	IOByteCount remaining;
 	unsigned int res;
 	void (*func)(addr64_t pa, unsigned int count) = NULL;
-#if defined(__arm64__)
+#if defined(__arm64__) || defined(__riscv)
 	void (*func_ext)(addr64_t pa, unsigned int count, unsigned int remaining, unsigned int *result) = NULL;
 #endif
 
@@ -4294,7 +4300,7 @@ IOMemoryDescriptor::performOperation( IOOptionBits options,
 
 	switch (options) {
 	case kIOMemoryIncoherentIOFlush:
-#if defined(__arm64__)
+#if defined(__arm64__) || defined(__riscv)
 		func_ext = &dcache_incoherent_io_flush64;
 #if __ARM_COHERENT_IO__
 		func_ext(0, 0, 0, &res);
@@ -4302,12 +4308,12 @@ IOMemoryDescriptor::performOperation( IOOptionBits options,
 #else /* __ARM_COHERENT_IO__ */
 		break;
 #endif /* __ARM_COHERENT_IO__ */
-#else /* defined(__arm64__) */
+#else /* defined(__arm64__) || defined(__riscv) */
 		func = &dcache_incoherent_io_flush64;
 		break;
-#endif /* defined(__arm64__) */
+#endif /* defined(__arm64__) || defined(__riscv) */
 	case kIOMemoryIncoherentIOStore:
-#if defined(__arm64__)
+#if defined(__arm64__) || defined(__riscv)
 		func_ext = &dcache_incoherent_io_store64;
 #if __ARM_COHERENT_IO__
 		func_ext(0, 0, 0, &res);
@@ -4315,10 +4321,10 @@ IOMemoryDescriptor::performOperation( IOOptionBits options,
 #else /* __ARM_COHERENT_IO__ */
 		break;
 #endif /* __ARM_COHERENT_IO__ */
-#else /* defined(__arm64__) */
+#else /* defined(__arm64__) || defined(__riscv) */
 		func = &dcache_incoherent_io_store64;
 		break;
-#endif /* defined(__arm64__) */
+#endif /* defined(__arm64__) || defined(__riscv) */
 
 	case kIOMemorySetEncrypted:
 		func = &SetEncryptOp;
@@ -4328,15 +4334,15 @@ IOMemoryDescriptor::performOperation( IOOptionBits options,
 		break;
 	}
 
-#if defined(__arm64__)
+#if defined(__arm64__) || defined(__riscv)
 	if ((func == NULL) && (func_ext == NULL)) {
 		return kIOReturnUnsupported;
 	}
-#else /* defined(__arm64__) */
+#else /* defined(__arm64__) || defined(__riscv) */
 	if (!func) {
 		return kIOReturnUnsupported;
 	}
-#endif /* defined(__arm64__) */
+#endif /* defined(__arm64__) || defined(__riscv) */
 
 	if (kIOMemoryThreadSafe & _flags) {
 		LOCK;
@@ -4365,7 +4371,7 @@ IOMemoryDescriptor::performOperation( IOOptionBits options,
 			remaining = UINT_MAX;
 		}
 
-#if defined(__arm64__)
+#if defined(__arm64__) || defined(__riscv)
 		if (func) {
 			(*func)(dstAddr64, (unsigned int) dstLen);
 		}
@@ -4376,9 +4382,9 @@ IOMemoryDescriptor::performOperation( IOOptionBits options,
 				break;
 			}
 		}
-#else /* defined(__arm64__) */
+#else /* defined(__arm64__) || defined(__riscv) */
 		(*func)(dstAddr64, (unsigned int) dstLen);
-#endif /* defined(__arm64__) */
+#endif /* defined(__arm64__) || defined(__riscv) */
 
 		offset    += dstLen;
 		remaining -= dstLen;
@@ -5743,8 +5749,7 @@ IOMemoryDescriptor::doUnmap(
 		err = KERN_SUCCESS;
 	}
 #if defined(__x86_64__)
-	else if (IOMemoryDescriptorIsHighPhysical(_flags & kIOMemoryTypeMask, addressMap,
-	    IOMemoryDescriptorFirstSegmentCoversAll(this), getPhysicalSegment(0, NULL, kIOMemoryMapperNone), getLength())) {
+	else if (IOMemoryDescriptorIsMappedHigh(this, _flags & kIOMemoryTypeMask, addressMap)) {
 		// made by ml_io_map_high in doMap
 		vm_map_offset_t start = trunc_page(address);
 
@@ -5850,9 +5855,7 @@ IOMemoryMap::redirect( task_t safeTask, bool doRedirect )
 
 #if defined(__x86_64__)
 			// a high physical mapping isn't backed by the device pager, so it can't be redirected
-			if (IOMemoryDescriptorIsHighPhysical(fMemory->_flags & kIOMemoryTypeMask, fAddressMap,
-			    IOMemoryDescriptorFirstSegmentCoversAll(fMemory.get()),
-			    fMemory->getPhysicalSegment(0, NULL, kIOMemoryMapperNone), fMemory->getLength())) {
+			if (IOMemoryDescriptorIsMappedHigh(fMemory.get(), fMemory->_flags & kIOMemoryTypeMask, fAddressMap)) {
 				break;
 			}
 #endif /* __x86_64__ */
@@ -6270,9 +6273,7 @@ IOMemoryMap::redirect(IOMemoryDescriptor * newBackingMemory,
 	if (fAddress && fAddressMap) {
 		do{
 #if defined(__x86_64__)
-			if (IOMemoryDescriptorIsHighPhysical(fMemory->_flags & kIOMemoryTypeMask, fAddressMap,
-			    IOMemoryDescriptorFirstSegmentCoversAll(fMemory.get()),
-			    fMemory->getPhysicalSegment(0, NULL, kIOMemoryMapperNone), fMemory->getLength())) {
+			if (IOMemoryDescriptorIsMappedHigh(fMemory.get(), fMemory->_flags & kIOMemoryTypeMask, fAddressMap)) {
 				err = kIOReturnUnsupported;
 				break;
 			}

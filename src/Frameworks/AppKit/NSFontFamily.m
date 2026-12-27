@@ -9,6 +9,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 // Original - Christopher Lloyd <cjwl@objc.net>
 #import <AppKit/NSFontFamily.h>
 #import <AppKit/NSFontTypeface.h>
+#import <AppKit/NSFontDescriptor.h>
 #import <AppKit/NSGraphicsContext.h>
 #import <AppKit/NSDisplay.h>
 #import <CoreText/CoreText.h>
@@ -37,7 +38,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 +(NSArray *)allFontFamilyNames {
    NSMutableArray *result=[NSMutableArray new];
    NSArray        *families=[self fontFamilies];
-   int             i,count=[families count];
+   NSInteger             i,count=[families count];
 
    for(i=0;i<count;i++)
     [result addObject:[[families objectAtIndex:i] name]];
@@ -57,7 +58,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
    NSEnumerator *next=[allNames objectEnumerator];
    NSString     *name;
    NSArray      *families;
-   int           i,count;
+   NSInteger           i,count;
 
    while((name=[next nextObject])!=nil)
     [NSFontFamily addFontFamily:[[[NSFontFamily alloc] initWithName:name] autorelease]];
@@ -97,7 +98,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 +(NSFontFamily *)fontFamilyWithName:(NSString *)name {
    NSArray *families=[self fontFamilies];
-   int      i,count=[families count];
+   NSInteger      i,count=[families count];
 
    for(i=0;i<count;i++){
     NSFontFamily *check=[families objectAtIndex:i];
@@ -120,7 +121,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 +(NSFontFamily *)fontFamilyWithTypefaceName:(NSString *)name {
    NSArray *families=[self fontFamilies];
-   int      i,count=[families count];
+   NSInteger      i,count=[families count];
 
    for(i=0;i<count;i++){
     NSFontFamily   *check=[families objectAtIndex:i];
@@ -141,7 +142,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 +(NSFontTypeface *)_listedTypefaceWithName:(NSString *)name {
    NSArray *families=[self fontFamilies];
-   int      i,count=[families count];
+   NSInteger      i,count=[families count];
 
    for(i=0;i<count;i++){
     NSFontFamily   *check=[families objectAtIndex:i];
@@ -171,7 +172,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 }
 
 -(NSFontTypeface *)typefaceWithName:(NSString *)name {
-   int i,count=[_typefaces count];
+   NSInteger i,count=[_typefaces count];
 
    for(i=0;i<count;i++){
     NSFontTypeface *typeface=[_typefaces objectAtIndex:i];
@@ -184,15 +185,17 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 }
 
 -(NSFontTypeface *)typefaceWithTraits:(NSFontTraitMask)traits {
-   int i,count=[_typefaces count];
+   return [self typefaceWithTraits:traits weight:(traits&NSBoldFontMask) ? NSFontWeightBold : NSFontWeightRegular];
+}
 
-   for(i=0;i<count;i++){
-    NSFontTypeface *typeface=[_typefaces objectAtIndex:i];
-    if([typeface traits]==traits)
-     return typeface;
-   }
+// a family has many faces that are neither bold nor italic, thin to semibold, the nearest weight is the one meant
+-(NSFontTypeface *)typefaceWithTraits:(NSFontTraitMask)traits weight:(CGFloat)weight {
+   NSFontTypeface *best=nil;
 
-   return nil;
+   for(NSFontTypeface *typeface in _typefaces)
+    if([typeface traits]==traits && (best==nil || fabs([typeface weight]-weight)<fabs([best weight]-weight)))
+     best=typeface;
+   return best;
 }
 
 -(void)addTypeface:(NSFontTypeface *)typeface {

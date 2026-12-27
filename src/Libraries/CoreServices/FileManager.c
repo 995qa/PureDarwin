@@ -85,6 +85,19 @@ static int cachedPath(uint32_t dev, uint64_t ino, char *out, size_t size)
     return found;
 }
 
+// the store layout reaches the system's files through links into /nix/store, so a real path names the store.
+// Name the file by its path without the store entry when that path still reaches the same file
+static void storeLogicalPath(char *path)
+{
+    struct stat a, b;
+    const char *rest;
+
+    if (strncmp(path, "/nix/store/", 11) != 0 || (rest = strchr(path + 11, '/')) == NULL)
+        return;
+    if (stat(path, &a) == 0 && stat(rest, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino)
+        memmove(path, rest, strlen(rest) + 1);
+}
+
 OSStatus FSPathMakeRefWithOptions(const UInt8 *path, OptionBits options, FSRef *ref, Boolean *isDirectory)
 {
     struct stat st;
@@ -97,6 +110,7 @@ OSStatus FSPathMakeRefWithOptions(const UInt8 *path, OptionBits options, FSRef *
         return errno == ENOENT || errno == ENOTDIR ? fnfErr : ioErr;
     if (realpath((const char *)path, resolved) == NULL)
         strlcpy(resolved, (const char *)path, sizeof(resolved));
+    storeLogicalPath(resolved);
 
     struct pd_fsref *p = (struct pd_fsref *)ref;
     memset(ref, 0, sizeof(*ref));
@@ -190,6 +204,9 @@ static const char *folderPath(OSType type, short domain, int *userOnly)
     case kPublicFolderType: *userOnly = 1; return "Public";
     case kTrashFolderType: *userOnly = 1; return ".Trash";
     case kCurrentUserFolderType: *userOnly = 1; return "";
+    // the domain's own top folder. The public documents have no value for kDomainTopLevelFolderType, this is what
+    // Mozilla's programs pass for the home folder
+    case 'dtop': return "";
     case kSystemFolderType: return domain == kSystemDomain ? "System" : NULL;
     default: return NULL;
     }

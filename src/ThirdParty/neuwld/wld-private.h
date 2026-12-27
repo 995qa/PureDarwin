@@ -114,6 +114,9 @@ struct wld_renderer_impl {
 	/* blurs the target in place inside region, for translucent surfaces that ask for a blurred background */
 	void (*blur_region)(struct wld_renderer *renderer,
 	                    pixman_region32_t *region, uint32_t radius);
+	/* optional: see wld_draw_scaled, without it the CPU does it in the buffers' memory */
+	bool (*draw_scaled)(struct wld_renderer *renderer, struct buffer *src, float scale,
+	                    int32_t offset_x, int32_t offset_y, pixman_region32_t *region, bool blend);
 	void (*draw_circle)(struct wld_renderer *renderer, uint32_t color,
 				int32_t x, int32_t y, uint32_t r, bool fill);
 	void (*draw_line)(struct wld_renderer *renderer, uint32_t color,
@@ -127,7 +130,8 @@ struct wld_renderer_impl {
 	 * target's memory, for a renderer whose target is not in memory. mask is an a8 image, generation
 	 * changes whenever its pixels do, its top-left sits at mask_x, mask_y on the target */
 	void (*blend_region_mask)(struct wld_renderer *renderer, struct buffer *src, int32_t dst_x, int32_t dst_y,
-	                          pixman_region32_t *region, pixman_image_t *mask, unsigned generation);
+	                          pixman_region32_t *region, pixman_image_t *mask, unsigned generation,
+	                          int32_t mask_x, int32_t mask_y);
 	void (*fill_region_mask)(struct wld_renderer *renderer, uint32_t color, pixman_region32_t *region,
 	                         pixman_image_t *mask, unsigned generation, int32_t mask_x, int32_t mask_y);
 	void (*destroy)(struct wld_renderer *renderer);

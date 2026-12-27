@@ -142,6 +142,18 @@ PDFBSD_CLASS::probe(IOService *provider, SInt32 *score)
 			pci->setProperty("PDDRMStatus", "probe declined by the boot-arg " PDDRM_GATE_BOOTARG);
 		return NULL;
 	}
+#ifdef PDDRM_NV_TURING_FIRST_ID
+	// Turing and later need =2, an RTX 4000 panicked. The GTX 16 cards are Turing too (TU117 0x1f80 to
+	// 0x1fff, TU116 0x2180 to 0x21ff) but start without it, a 1660 Super runs the desktop
+	uint16_t nvid = pci != NULL ? pci->configRead16(kIOPCIConfigDeviceID) : 0;
+	bool gtx16 = (nvid & 0xff80) == 0x1f80 || (nvid & 0xff80) == 0x2180;
+	if (on < 2 && nvid >= PDDRM_NV_TURING_FIRST_ID && !gtx16) {
+		PDDRM_LOG(PDDRM_STR(PDFBSD_CLASS) ": not attaching to %04x, untested on RTX cards, boot with %s=2 to try it\n",
+			pci->configRead16(kIOPCIConfigDeviceID), PDDRM_GATE_BOOTARG);
+		pci->setProperty("PDDRMStatus", "probe declined: an RTX card needs the boot-arg " PDDRM_GATE_BOOTARG "=2");
+		return NULL;
+	}
+#endif
 	return IOService::probe(provider, score);
 }
 #endif
@@ -253,10 +265,29 @@ PDFBSD_CLASS::attachLater(void *self, wait_result_t)
 	thread_terminate(current_thread());
 }
 
+// nvidia's firmware puts the boot screen in BAR 2, 16 MB in, and nouveau gives that BAR its own page tables. A write
+// from the console then faults, and from Turing on the BAR takes no writes at all after a fault
+static void
+pd_nvidia_quiet_console(IOPCIDevice *gpu)
+{
+	OSIterator *clients = gpu->getClientIterator();
+	OSObject *client;
+
+	while (clients != NULL && (client = clients->getNextObject()) != NULL) {
+		IOService *fb = OSDynamicCast(IOService, client);
+
+		if (fb != NULL && strcmp(fb->getMetaClass()->getClassName(), "IOGOPFramebuffer") == 0)
+			fb->callPlatformFunction("PDGOPStopDrawing", true, NULL, NULL, NULL, NULL);
+	}
+	OSSafeReleaseNULL(clients);
+}
+
 bool
 PDFBSD_CLASS::attachLinux(void)
 {
 	pdos_xnu_init();
+	if (fPCI->configRead16(kIOPCIConfigVendorID) == 0x10de)
+		pd_nvidia_quiet_console(fPCI);
 
 	PDDRM_LOG(PDDRM_STR(PDFBSD_CLASS) ": attaching the linux driver\n");
 	// one attach at a time across every driver on the shared layer
