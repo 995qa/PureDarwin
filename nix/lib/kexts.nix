@@ -101,6 +101,8 @@ in
   { name = "PDPS4PlatformExpert.kext"; dir = "PDPS4PlatformExpert"; target = "PDPS4PlatformExpert"; arches = x86; }
   { name = "PDPS4BlockDevice.kext"; dir = "PDPS4BlockDevice"; headers = [ "IOStorageFamily" ]; arches = x86; }
   { name = "PDPS4Framebuffer.kext"; dir = "PDPS4Framebuffer"; headers = [ "IOGraphicsFamily" "IOHIDFamily" ]; arches = x86; }
+  { name = "PDPS4XHCIPort.kext"; dir = "PDPS4XHCIPort";
+    headers = [ "IOUSBFamily" "IOHIDFamily" "IOPCIFamily" "IOStorageFamily" ]; arches = x86; }
   { name = "PDE1000.kext"; dir = "PDE1000"; headers = [ "IONetworkingFamily" "IOPCIFamily" ]; arches = x86arm; kc = x86; }
   { name = "PDFreeBSDKPI.kext"; dir = "PDFreeBSDKPI"; headers = [ "IONetworkingFamily" "IOPCIFamily" ]; extra = fbsdkpi;
     arches = x86arm; kc = x86; }

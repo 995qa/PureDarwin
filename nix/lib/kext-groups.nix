@@ -97,6 +97,7 @@
   PDPS4BlockDevice = "Storage";
   PDPS4Framebuffer = "Graphics";
   PDPS4PlatformExpert = "Platform";
+  PDPS4XHCIPort = "USB";
   PDQcomBattMgr = "Platform/Qualcomm";
   PDQcomGeniI2C = "Bus";
   PDQcomGlink = "Platform/Qualcomm";

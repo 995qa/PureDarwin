@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>English</string>
+    <key>CFBundleExecutable</key>
+    <string>PDPS4XHCIPort</string>
+    <key>CFBundleGetInfoString</key>
+    <string>1.0.0, Copyright (C) 2026 ravynOS Project and The PureDarwin Project. All rights reserved.</string>
+    <key>CFBundleIdentifier</key>
+    <string>org.puredarwin.kext.PDPS4XHCIPort</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>PDPS4XHCIPort</string>
+    <key>CFBundlePackageType</key>
+    <string>KEXT</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleSignature</key>
+    <string>????</string>
+    <key>CFBundleVersion</key>
+    <string>1.0.0</string>
+    <key>IOKitPersonalities</key>
+    <dict>
+        <key>PS4 XHCI Split</key>
+        <dict>
+            <key>CFBundleIdentifier</key>
+            <string>org.puredarwin.kext.PDPS4XHCIPort</string>
+            <key>IOClass</key>
+            <string>PDPS4XHCIPortMux</string>
+            <key>IONameMatch</key>
+            <array>
+                <string>pci104d,90a4</string>
+                <string>pci104d,90cf</string>
+                <string>pci104d,90de</string>
+            </array>
+            <key>IOProbeScore</key>
+            <integer>20000</integer>
+            <key>IOProviderClass</key>
+            <string>IOPCIDevice</string>
+        </dict>
+        <key>PS4 XHCI Controller</key>
+        <dict>
+            <key>CFBundleIdentifier</key>
+            <string>org.puredarwin.kext.PDPS4XHCIPort</string>
+            <key>IOClass</key>
+            <string>PDPS4XHCIPort</string>
+            <key>IOPropertyMatch</key>
+            <dict>
+                <key>pd-xhci-child</key>
+                <true/>
+            </dict>
+            <key>IOProbeScore</key>
+            <integer>6000</integer>
+            <key>IOProviderClass</key>
+            <string>IOService</string>
+        </dict>
+    </dict>
+    <key>OSBundleLibraries</key>
+    <dict>
+        <key>com.apple.iokit.IOStorageFamily</key>
+        <string>2.1</string>
+        <key>com.apple.iokit.IOHIDFamily</key>
+        <string>1.5.2</string>
+        <key>com.apple.iokit.IOPCIFamily</key>
+        <string>2.9</string>
+        <key>org.puredarwin.iokit.IOUSBFamily</key>
+        <string>1.0</string>
+        <key>com.apple.kpi.iokit</key>
+        <string>8.0.0</string>
+        <key>com.apple.kpi.libkern</key>
+        <string>8.0.0</string>
+        <key>com.apple.kpi.mach</key>
+        <string>8.0.0</string>
+        <key>com.apple.kpi.bsd</key>
+        <string>8.0.0</string>
+        <key>com.apple.kpi.unsupported</key>
+        <string>8.0.0b1</string>
+    </dict>
+    <key>OSBundleCompatibleVersion</key>
+    <string>1.0.0</string>
+    <key>OSBundleRequired</key>
+    <string>Local-Root</string>
+</dict>
+</plist>

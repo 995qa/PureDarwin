@@ -40,8 +40,8 @@ This includes, among others:
   (fbsdkpi) and the glue that runs drivers on it.
 - Drivers and kernel extensions with the PD prefix (PDArmPlatformExpert,
   PDIOSurface, PDGOP, PDAmdGPU, PDNVLoader, PDNVUVM, PDDRM*, PDACPIPlatform,
-  PDPS4PlatformExpert, PDPS4BlockDevice and the rest), the ext4 driver, and the
-  Ravyn* storage and USB drivers described in section 3.
+  PDPS4PlatformExpert, PDPS4BlockDevice, PDPS4XHCIPort and the rest), the ext4
+  driver, and the Ravyn* storage and USB drivers described in section 3.
 - The PS4 port: the GoldHEN PayLoader ELF loader under src/Boards/ps4, the
   PS4 image target it feeds, and the host payload sender script.
 - The frameworks PureDarwin implements or completes: AppKit, Foundation,
@@ -134,6 +134,8 @@ removed.
   those files.
 - Haiku: the FreeBSD network compatibility code and headers used by fbsdkpi.
   MIT.
+- ps4-kexec (shuffle2, Hector Martin and contributors): the PS4 loader follows
+  its IOMMU disable sequence (src/Boards/ps4/loader/loader.c). BSD-2-Clause.
 - ravynOS (Zoe Knox and contributors): the copies of the Cocotron frameworks
   above, QuartzCore, RavynAHCIPort and the code RavynXHCIPort started from
   (section 3). MIT.
@@ -276,6 +278,10 @@ was added here on 10 July 2026 (ee1a459d3) and contributed to ravynOS two days
 later, in its pull request #564 (12 July 2026). Its files keep the ravynOS
 notice of the code it was derived from. It is PureDarwin's work, shared with
 ravynOS, not a driver taken from ravynOS.
+
+PDPS4XHCIPort is the PS4 southbridge xHCI driver, derived from RavynXHCIPort
+and kept in a separate kext so the generic driver does not carry PS4 quirks.
+Its source files keep the ravynOS and PureDarwin MIT notices of RavynXHCIPort.
 
 
 4. Forks and derived works

@@ -1852,7 +1852,7 @@ let
         "PDDiskImages2.kext" "PDI2CFamily.kext" "PDDesignWareI2C.kext"
         "PDI2CHID.kext" "PDSPIFamily.kext" "PDIntelLPSSSPI.kext" "PDAppleSPITopcase.kext"
         "ApplePS2Controller.kext" "AppleUSBEHCI.kext"
-        "AppleUSBOHCI.kext" "AppleUSBUHCI.kext" "RavynAHCIPort.kext"
+        "AppleUSBOHCI.kext" "AppleUSBUHCI.kext" "RavynAHCIPort.kext" "RavynXHCIPort.kext"
         "IOGOPFramebuffer.kext" "PDDRMDri.kext"
         "IONetworkingFamily.kext" "IOVirtIOFamily.kext" "IOVirtIOGPU.kext"
         "IOVirtIONet.kext" "IOVirtIOBlock.kext" "PDHyperV.kext" "PDE1000.kext"
@@ -1864,7 +1864,7 @@ let
       kcPs4Build = kcBuild.override {
         kernel = kernelPs4Build;
         excludeKexts = ps4ExcludeKexts;
-        extraKexts = [ "PDPS4PlatformExpert.kext" "PDPS4BlockDevice.kext" "PDPS4Framebuffer.kext" ];
+        extraKexts = [ "PDPS4PlatformExpert.kext" "PDPS4BlockDevice.kext" "PDPS4Framebuffer.kext" "PDPS4XHCIPort.kext" ];
       };
       # shell bring-up only: no Swift, OpenGL, CoreGraphics or media frameworks,
       # which keeps the root image and its closure small until a display driver exists

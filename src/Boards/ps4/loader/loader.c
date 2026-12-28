@@ -2060,7 +2060,8 @@ static void fb_takeover_and_paint(void)
  * Orbis leaves the PS4 AMD IOMMU (00:00.2) translating southbridge DMA
  * through its own page tables.  A kexec'd kernel does not own those tables,
  * so xHCI ring accesses fault with a host system error unless translation is
- * switched off first (same as ps4-kexec).
+ * switched off first, following the IOMMU disable sequence of ps4-kexec
+ * (fail0verflow, BSD-2-Clause).
  */
 static void disable_ps4_iommu(void)
 {
@@ -2073,6 +2074,143 @@ static void disable_ps4_iommu(void)
 	*ctl = *ctl & ~1ULL;
 	__asm__ volatile("mfence" ::: "memory");
 	old_unmap_page(g_mmio_page, saved);
+}
+
+static inline u16 ps4_inw(u16 port)
+{
+	u16 v;
+	__asm__ volatile("inw %1, %0" : "=a"(v) : "d"(port));
+	return v;
+}
+
+static inline void ps4_outw(u16 port, u16 v)
+{
+	__asm__ volatile("outw %0, %1" : : "a"(v), "d"(port));
+}
+
+static inline u32 ps4_inl(u16 port)
+{
+	u32 v;
+	__asm__ volatile("inl %1, %0" : "=a"(v) : "d"(port));
+	return v;
+}
+
+static inline void ps4_outl(u16 port, u32 v)
+{
+	__asm__ volatile("outl %0, %1" : : "a"(v), "d"(port));
+}
+
+static u32 ps4_pci_read32(u8 bus, u8 dev, u8 fn, u8 off)
+{
+	u32 addr = 0x80000000U | ((u32)bus << 16) | ((u32)dev << 11) |
+	           ((u32)fn << 8) | ((u32)off & 0xfcU);
+	ps4_outl(0xcf8, addr);
+	return ps4_inl(0xcfc);
+}
+
+static u16 ps4_pci_read16(u8 bus, u8 dev, u8 fn, u8 off)
+{
+	u32 addr = 0x80000000U | ((u32)bus << 16) | ((u32)dev << 11) |
+	           ((u32)fn << 8) | ((u32)off & 0xfcU);
+	ps4_outl(0xcf8, addr);
+	return ps4_inw((u16)(0xcfc + (off & 2)));
+}
+
+static void ps4_pci_write16(u8 bus, u8 dev, u8 fn, u8 off, u16 val)
+{
+	u32 addr = 0x80000000U | ((u32)bus << 16) | ((u32)dev << 11) |
+	           ((u32)fn << 8) | ((u32)off & 0xfcU);
+	ps4_outl(0xcf8, addr);
+	ps4_outw((u16)(0xcfc + (off & 2)), val);
+}
+
+static void ps4_delay_loop(int n)
+{
+	for (volatile int i = 0; i < n; i++)
+		__asm__ volatile("pause");
+}
+
+/*
+ * Orbis runs the HD-Audio controller (00:01.1, HD-Audio class 0x0403) with
+ * an active stream.  kexec does not stop that DMA, so the codec keeps
+ * repeating the last buffer and the TV plays a constant tone.  Stop every
+ * stream, hold the controller in reset, then turn off its bus master and
+ * memory decode.  The GPU display on 00:01.0 is a different function and is
+ * not touched.
+ */
+static void silence_ps4_hda(void)
+{
+	unsigned dev, fn, n;
+
+	for (dev = 0; dev < 32; dev++) {
+		for (fn = 0; fn < 8; fn++) {
+			u32 id, cls, bar, cmd;
+			u64 mmio;
+			u64 saved;
+			volatile u8 *hda;
+			u16 gcap;
+			int i;
+
+			id = ps4_pci_read32(0, (u8)dev, (u8)fn, 0x00);
+			if ((id & 0xffffU) == 0xffffU)
+				continue;
+			cls = ps4_pci_read32(0, (u8)dev, (u8)fn, 0x08) >> 8;
+			if ((cls >> 16) != 0x04U || ((cls >> 8) & 0xffU) != 0x03U)
+				continue;
+			bar = ps4_pci_read32(0, (u8)dev, (u8)fn, 0x10);
+			if (bar & 1U)
+				continue;
+			mmio = (u64)(bar & ~0x0fU);
+			if ((bar & 0x6U) == 0x4U)
+				mmio |= (u64)ps4_pci_read32(0, (u8)dev, (u8)fn, 0x14) << 32;
+			if (!mmio || (mmio & 0xfffULL) + 0x280ULL > 4096ULL)
+				continue;
+			if (old_map_page(g_mmio_page, mmio & ~0xfffULL, 0x1fULL, &saved) != 0)
+				continue;
+			hda = g_mmio_page + (mmio & 0xfffULL);
+			gcap = *(volatile u16 *)(hda + 0x00);
+			if (gcap != 0xffffU) {
+				for (n = 0; n < 16; n++) {
+					unsigned so = 0x80U + n * 0x20U;
+					u8 ctl = hda[so];
+
+					if (ctl == 0 || ctl == 0xff)
+						continue;
+					/* clear DMA start and stream interrupt enable */
+					hda[so] = (u8)(ctl & ~0x06U);
+					hda[so + 3] = 0x1c; /* write 1 to clear stream status */
+					/* stream reset: assert, wait, clear, wait */
+					hda[so] = (u8)((hda[so] & ~0x06U) | 0x01U);
+					for (i = 0; i < 1000; i++) {
+						if (hda[so] & 0x01U)
+							break;
+					}
+					hda[so] = (u8)(hda[so] & ~0x01U);
+					for (i = 0; i < 1000; i++) {
+						if (!(hda[so] & 0x01U))
+							break;
+					}
+					ps4_delay_loop(1000);
+				}
+				/* disable interrupts and CORB/RIRB DMA */
+				*(volatile u32 *)(hda + 0x20) = 0;
+				hda[0x4c] = 0;
+				hda[0x5c] = 0;
+				/* hold the controller in reset (GCTL.CRST = 0) */
+				*(volatile u32 *)(hda + 0x08) =
+					*(volatile u32 *)(hda + 0x08) & ~1U;
+				for (i = 0; i < 1000; i++) {
+					if (!(*(volatile u32 *)(hda + 0x08) & 1U))
+						break;
+				}
+			}
+			__asm__ volatile("mfence" ::: "memory");
+			old_unmap_page(g_mmio_page, saved);
+			/* stop bus mastering and memory decode on this function */
+			cmd = ps4_pci_read16(0, (u8)dev, (u8)fn, 0x04);
+			ps4_pci_write16(0, (u8)dev, (u8)fn, 0x04, (u16)(cmd & ~0x6U));
+		}
+	}
 }
 
 static void stop_other_cpus_early(void)
@@ -2112,6 +2250,7 @@ static long fb_fatal_cb(u64 td, struct kexec_args_layout *args)
 	(void)flags;
 	__asm__ volatile("cli" : : : "memory");
 	stop_other_cpus_early();
+	silence_ps4_hda();
 	fb_takeover_and_paint();
 	for (;;)
 		__asm__ volatile("pause");
@@ -2526,6 +2665,9 @@ static long final_cb(u64 td, struct kexec_args_layout *args)
 	 * CPUs run and corrupt the system under us.
 	 */
 	send_init_ipi(0);
+
+	/* stop the audio stream Orbis left running before taking the display */
+	silence_ps4_hda();
 
 	/* take the display early so boot progress stays visible on the TV */
 	fb_takeover_and_paint();

@@ -81,6 +81,8 @@ mirrored as well.
 - `src/Kernel/Extensions/Platform/PDPS4PlatformExpert` - platform expert, single boot
   CPU and its interrupt controller, and RAM-backed NVRAM controller.
 - `src/Kernel/Extensions/Storage/PDPS4BlockDevice` - RAM-backed root block device.
+- `src/Kernel/Extensions/USB/PDPS4XHCIPort` - xHCI host controller driver for
+  the PS4 southbridge.
 - `src/Kernel/Extensions/Graphics/PDPS4Framebuffer` - IOFramebuffer driver for the
   boot framebuffer.
 - `nix/pkgs/boot/ps4-loader.nix` - loader ELF build.
@@ -89,7 +91,6 @@ mirrored as well.
 
 The loader, the XNU platform expert, the boot framebuffer and the RAM block
 device bring up the kernel to the Darwin console shell on PS4 hardware over
-the TV framebuffer. Remaining bring-up work: the PS4 xHCI host controller
-(the BAR0 command ring does not start and USB HID control transfers fail, so
-the USB keyboard is not usable yet), and the USB persistent root mode above
-has not been verified on hardware yet.
+the TV framebuffer. The PS4 xHCI host controller driver works: a USB keyboard
+and a USB boot stick work on both USB ports, and the USB persistent root mode
+above has been verified on hardware.
