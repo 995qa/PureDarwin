@@ -3,11 +3,11 @@
 # One part of a system's scope (default.nix): s is the whole scope, this file names what it reads from it
 s:
 let
-  inherit (s) darwinCrossToolchain drmAmdgpuBuild drmI915Build drmNouveauBuild drmNvidiaBuild drmRadeonBuild
-    drmVirtioBuild elftransBuild iig kc-tools kernelBuild kernelSource kextsBuild lib libdrmAmdgpuBuild
-    libdrmVirtgpuBuild libelfBuild libvaBuild linuxFirmwareLicence linuxPackages mesaGpuBuild mesaVenusDrmBuild
-    mesaVenusWaylandBuild nativeLd nativeMigcom nativeUnifdef nouveauFirmware nvUvmBuild pd pd-sb-key pkgs system
-    userlandBuild vulkanLoaderNoxBuild vulkanToolsNoxBuild xnu-loader;
+  inherit (s) amdDcn401Registers darwinCrossToolchain drmAmdgpuBuild drmI915Build drmNouveauBuild drmNvidiaBuild
+    drmRadeonBuild drmVirtioBuild elftransBuild iig kc-tools kernelBuild kernelSource kextsBuild lib
+    libdrmAmdgpuBuild libdrmVirtgpuBuild libelfBuild libvaBuild linuxFirmwareLicence linuxPackages mesaGpuBuild
+    mesaVenusDrmBuild mesaVenusWaylandBuild nativeLd nativeMigcom nativeUnifdef nouveauFirmware nvUvmBuild pd
+    pd-sb-key pkgs system userlandBuild vulkanLoaderNoxBuild vulkanToolsNoxBuild xnu-loader;
   devShell = pkgs.mkShell ({
     packages = [
       iig
@@ -73,6 +73,9 @@ let
     navi32 = [ "gc_11_0_3" "psp_13_0_10" "smu_13_0_10" "sdma_6_0_3" "dcn_3_2_0" "vcn_4_0_0" ];
     # navi 33 (radeon rx 7600 and 7700s), its gc, psp, smu, sdma, dcn and vcn ip versions
     navi33 = [ "gc_11_0_2" "psp_13_0_7" "smu_13_0_7" "sdma_6_0_2" "dcn_3_2_1" "vcn_4_0_4" ];
+    # navi 44 (radeon rx 9060 xt) and navi 48 (rx 9070 and 9070 xt), without the vcn 5 images, video is not built
+    navi44 = [ "gc_12_0_0" "psp_14_0_2" "smu_14_0_2" "sdma_7_0_0" "dcn_4_0_1" ];
+    navi48 = [ "gc_12_0_1" "psp_14_0_3" "smu_14_0_3" "sdma_7_0_1" "dcn_4_0_1" ];
     # raven ridge and picasso apus (vega 3, 8 and 11) predate ip discovery, codename files
     raven = [ "raven_" "raven2_" "picasso_" ];
     # gcn2 (sea islands) also predates ip discovery: the kaveri, kabini and mullins apus, bonaire and hawaii dgpus
@@ -243,10 +246,13 @@ let
       "PDMS9133.kext" ];
   };
   # what every desktop image carries for the drm drivers: the combined aux KC and firmware
-  gpuDefaultPackages = [ gpuAuxFiles (mkAmdgpuFirmware [ "granite-ridge" "mendocino" "navi10" "navi12" "navi14" "navi21" "navi22" "navi23" "navi24" "navi31" "navi32" "navi33" "raven" "renoir" "rembrandt" "phoenix" "strix-point" "kaveri" "kabini" "mullins" "polaris10" "polaris11" "polaris12" "vegam" ]) i915Firmware iwlwifiFirmwareBuild
+  gpuDefaultPackages = [ gpuAuxFiles (mkAmdgpuFirmware [ "granite-ridge" "mendocino" "navi10" "navi12" "navi14" "navi21" "navi22" "navi23" "navi24" "navi31" "navi32" "navi33" "navi44" "navi48" "raven" "renoir" "rembrandt" "phoenix" "strix-point" "kaveri" "kabini" "mullins" "polaris10" "polaris11" "polaris12" "vegam" ]) i915Firmware iwlwifiFirmwareBuild
     # the gsp firmware nouveau loads for turing, ampere and ada cards
     nouveauFirmware ];
-  gpuAuxFiles = pkgs.runCommand "puredarwin-gpu-aux" { meta.license = with lib.licenses; [ bsd3 mpl20 bsd2 mit ]; } ''
+  gpuAuxFiles = pkgs.runCommand "puredarwin-gpu-aux" {
+    meta.license = with lib.licenses; [ bsd3 mpl20 bsd2 mit ];
+    passthru.licenceComponents = [ amdDcn401Registers ];
+  } ''
     mkdir -p $out/Library/KernelCollections
     cp ${kcGpuBuild}/aux.kc $out/Library/KernelCollections/AuxiliaryKernelExtensions.kc
   '';
@@ -260,7 +266,7 @@ let
     # venus on the stock libdrm and PDDRMvirtio's render node, in place of the libdrm-virtgpu one
     extraPackages = builtins.filter (p: p != mesaVenusWaylandBuild && p != libdrmVirtgpuBuild)
       (dropGpuDefaults old.extraPackages) ++ [ mesaVenusDrmBuild userlandBuild gpuAuxFiles
-      (mkAmdgpuFirmware [ "granite-ridge" "mendocino" "navi10" "navi12" "navi14" "navi21" "navi22" "navi23" "navi24" "navi31" "navi32" "navi33" "raven" "renoir" "rembrandt" "phoenix" "strix-point" "kaveri" "kabini" "mullins" "polaris10" "polaris11" "polaris12" "vegam" ]) i915Firmware gfxInfoTool
+      (mkAmdgpuFirmware [ "granite-ridge" "mendocino" "navi10" "navi12" "navi14" "navi21" "navi22" "navi23" "navi24" "navi31" "navi32" "navi33" "navi44" "navi48" "raven" "renoir" "rembrandt" "phoenix" "strix-point" "kaveri" "kabini" "mullins" "polaris10" "polaris11" "polaris12" "vegam" ]) i915Firmware gfxInfoTool
       radvFiles libdrmAmdgpuBuild libvaBuild vulkanLoaderNoxBuild vulkanToolsNoxBuild i915GlFiles i915GlNeuswcEnv pdgltriBuild libelfBuild nouveauFirmware
       radeonFirmware iwlwifiFirmwareBuild ]
       # Ladybird as the browser, and the Nox GTK stack image-wayland has with the libraries
@@ -276,7 +282,7 @@ let
       # Archive Utility, the editors, and make,
       # cmake, meson and the autotools, so the image people download can fetch and build software
       ++ (with pd.x86_64; [ curl wget openssl pd.x86_64."certificates-bundle" git bash file nano less vim htop
-        unzip zip xz bzip2 gnumake bmake ninja cmake meson pkgconf gnum4 autoconf automake bison flex python perl ])
+        unzip zip bc xz bzip2 gnumake bmake ninja cmake meson pkgconf gnum4 autoconf automake bison flex python perl ])
       # the /usr/lib dylibs macOS ships and downloaded apps link: sqlite3 and ncurses (iTerm2), panel and
       # edit (Blender's Python), xar (Sparkle's updater in VLC and iTerm2), APR and APR-util (iTerm2)
       ++ (with pd.x86_64; [ libsqlite3Dylib libncursesDylib libpanelDylib libeditDylib libxarDylib
@@ -377,12 +383,13 @@ let
     # with X11 programs, as image-wayland has them
     extraPackages = map (p: if p == pd.x86_64.neuswc then pd.x86_64.neuswcXwayland else p)
         (builtins.filter (p: p != gpuAuxFiles) old.extraPackages)
-      ++ (with pd.x86_64; [ xwayland libxcvt libxshmfence ])
+      ++ (with pd.x86_64; [ xwayland libxcvt libxshmfence xkbcomp ])
       ++ [ nvidiaAuxFiles elftransBuild nvidia580 nvidiaLinuxRoot pdnvprobeBuild ]
       # pd-selftest and the Python it runs on, which the wayland-minimal base leaves out
       ++ [ pd.x86_64.python pd.x86_64."pd-selftest" ];
     imageFileName = "puredarwin-nvidia.img";
-    rootMB = old.rootMB + 800;
+    # as image-wayland has it, for a Linux system with Steam
+    rootMB = 14000;
     bootArgs = "-v debug=0x210 -nogzalloc_mode keepsyms=1 serial=3 gopconsole=1 -noprogress csr-active-config=0x23 dtrace_kernel_symbol_mode=1 fbsdkpi_debug=1";
   });
   pdgltriBuild = pd.x86_64.pdgltri;

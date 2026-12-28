@@ -72,6 +72,8 @@
 , argonMsmArm64Bundle ? null
 , argonDesktopMsmArm64Bundle
 , argonDesktopSc8280xpArm64Packages ? [ ]
+# board: packages: the packages with Ladybird.app built for the board's cores (nix/arm64.nix)
+, withBoardLadybirdArm64 ? (_: packages: packages)
 , kextsBuild
 , lib
 , nixPortPackages
@@ -392,6 +394,7 @@ let
     xz = pd.xz;
     unzip = pd.unzip;
     zip = pd.zip;
+    bc = pd.bc;
     # hdiutil, installer, pkgutil, open and the apps behind disk images, packages and archives
     appinstall = pd.appinstall;
     bzip2 = pd.bzip2;
@@ -811,7 +814,9 @@ let
         # and the qualcomm pin and i2c drivers
         omitKexts = [ "PDPowerVR" "PDSun60iDisplay" "PDTegraDisplay" "IOVirtIOGPU" "PDFBSDem"
           # the tegra sd and usb drivers too, the kext window ends where the kernel starts
-          "PDQcomTLMM" "PDQcomGeniI2C" "PDTegraSDMMC" "PDTegraUSB" "PDTegraXUSB" ];
+          "PDQcomTLMM" "PDQcomGeniI2C" "PDTegraSDMMC" "PDTegraUSB" "PDTegraXUSB"
+          # the h616 and h618 have no pcie, so no sata or nvme disks either
+          "PDEcamPCI" "RavynAHCIPort" "IONVMEFamily" ];
       };
       # the sun50i collection plus the drm layer and the adreno driver, for the msm8916 stick
       kcArm64Msm8916Build = boardKc "sun50i" kernelArm64Sun50iBuild {
@@ -942,7 +947,7 @@ let
         extraPackages = imageExtraPackagesArm64Configd
           ++ lib.optional (sudoArm64Build != null) sudoArm64Build
           ++ imageExtraPackagesArm64Sc8280xp
-          ++ argonDesktopSc8280xpArm64Packages
+          ++ withBoardLadybirdArm64 "x1e80100" argonDesktopSc8280xpArm64Packages
           # libGL and the rest of Mesa, where llvmpipe draws while there is no GPU driver
           ++ lib.optional (a690GlArm64Bundle != null) a690GlArm64Bundle
           ++ [ yogaNeuswcEnv adspFirmwareBuild qwzFirmwareBuild ];
@@ -963,7 +968,7 @@ let
       # image-store-minimal plus Nix and a toolchain, a PD guest that builds natively
       builderPackageSet = {
         inherit (imageExtraPackageSet)
-          nix llvm bash zsh toybox file openssl curl wget libcurl-dylib libz-dylib openssh git xz unzip zip bzip2 bsdtar
+          nix llvm bash zsh toybox file openssl curl wget libcurl-dylib libz-dylib openssh git xz unzip zip bc bzip2 bsdtar
           gnumake bmake ninja cmake clang meson pkgconf gnum4 autoconf automake bison flex
           python perl migcomDarwin dsymutil libcxx-dylib libcxxabi-dylib libiconv nano xxd kc-tools-guest
           corefoundation systemConfiguration icucore libobjc;
@@ -1067,6 +1072,7 @@ let
       # Apple M1 (t8103): the KC goes to the boot loader on its own, the disk is for Apple's NVMe and its 4 KiB blocks
       imageArm64T8103Build = imageArm64VirtWaylandBuild.override {
         kc = kcArm64T8103DebugBuild;
+        extraPackages = withBoardLadybirdArm64 "t8103" imageExtraPackagesArm64Nox;
         gptBlockSize = 4096;
         python3 = pkgs.python3;
         imageFileName = "puredarwin-arm64-t8103.img";
@@ -1404,6 +1410,8 @@ let
         kc = kcGpuBuild;
         xnuLoader = xnuLoaderDefault;
         apfsprogs = pkgs.apfsprogs;
+        # room for a Linux system with Steam beside the desktop, and still an image for a 16 GB stick
+        rootMB = 14000;
         imageFileName = "puredarwin-wayland.img";
         bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=3 gopconsole=1 gen9_debug=1 ahci_debug=1 csr-active-config=0x23 dtrace_kernel_symbol_mode=1 pdnouveau=2";
       };
@@ -2006,7 +2014,7 @@ let
         ln -s zsh $out/bin/sh
       '';
       # the Wayland counterpart of a minimal X11 session: neuswc with pdwm, and the
-      # AppKit Terminal started by org.puredarwin.argon.
+      # desktop started by org.puredarwin.argon.
       # pdkext alone from the userland, it loads the aux KC at boot for PDFBSDix and the drm kexts
       pdkextFiles = pkgs.runCommand "puredarwin-pdkext" { meta.license = [ lib.licenses.mpl20 lib.licenses.bsd2 ]; } ''
         mkdir -p $out/usr/sbin $out/System/Library/LaunchDaemons
@@ -2438,10 +2446,10 @@ let
       };
 
       # the arm64 desktop tree for pdlinux on an arm64 Linux host, without the Windows compatibility layer and its
-      # mingw compilers, which pdlinux does not use
+      # mingw compilers, which pdlinux does not use, and without Ladybird, as the x86_64 tree has none
       arm64DesktopTree = (imageArm64VirtWaylandBuild.override {
         baseSystem = splitBaseSystemArm64VirtUserland;
-        extraPackages = lib.filter (p: !(lib.any (n: lib.hasInfix n (lib.getName p)) [ "wine" "dxvk" "mingw" "cabextract" "fex" "kc-tools-guest" ]))
+        extraPackages = lib.filter (p: !(lib.any (n: lib.hasInfix n (lib.getName p)) [ "wine" "dxvk" "mingw" "cabextract" "fex" "kc-tools-guest" "ladybird" ]))
           imageExtraPackagesArm64Nox;
       }).systemTree;
       # the pdlinux root with the GPU Mesa built for X11 as well as Wayland: its Vulkan and GL carry the xcb and xlib

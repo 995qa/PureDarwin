@@ -991,7 +991,8 @@ gc_reset_tabs(void)
 		return;
 	}
 
-	for (i = 0; i < vinfo.v_columns; i++) {
+	// PD: the table keeps its old size when the screen grows, until gc_enable allocates a new one
+	for (i = 0; i < gc_buffer_columns; i++) {
 		gc_buffer_tab_stops[i] = ((i % 8) == 0);
 	}
 }
@@ -999,7 +1000,7 @@ gc_reset_tabs(void)
 static void
 gc_set_tab_stop(unsigned int column, boolean_t enabled)
 {
-	if (gc_buffer_tab_stops && (column < vinfo.v_columns)) {
+	if (gc_buffer_tab_stops && (column < gc_buffer_columns)) {
 		gc_buffer_tab_stops[column] = enabled;
 	}
 }
@@ -1007,14 +1008,13 @@ gc_set_tab_stop(unsigned int column, boolean_t enabled)
 static boolean_t
 gc_is_tab_stop(unsigned int column)
 {
-	if (gc_buffer_tab_stops == NULL) {
-		return (column % 8) == 0;
-	}
-	if (column < vinfo.v_columns) {
-		return gc_buffer_tab_stops[column];
-	} else {
+	if (column >= vinfo.v_columns) {
 		return FALSE;
 	}
+	if (gc_buffer_tab_stops == NULL || column >= gc_buffer_columns) {
+		return (column % 8) == 0;
+	}
+	return gc_buffer_tab_stops[column];
 }
 
 static void
@@ -3137,6 +3137,14 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
 		new_vinfo.v_baseaddr |= (VM_MIN_KERNEL_ADDRESS & ~LOW_4GB_MASK);
 #endif
 
+		// PD: another cpu may be drawing text into the old mapping, which goes away below. Drawing holds this lock
+		spl_t vc_spl = splhigh();
+		boolean_t vc_locked = gc_initialized;
+
+		if (vc_locked) {
+			VCPUTC_LOCK_LOCK();
+		}
+
 		/* Update the vinfo structure atomically with respect to the vc_progress task if running */
 		if (vc_progress) {
 			simple_lock(&vc_progress_lock, LCK_GRP_NULL);
@@ -3145,6 +3153,10 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
 		} else {
 			vinfo = new_vinfo;
 		}
+		if (vc_locked) {
+			VCPUTC_LOCK_UNLOCK();
+		}
+		splx(vc_spl);
 
 		// If we changed the virtual address, remove the old mapping
 		if (newVideoVirt != 0) {
