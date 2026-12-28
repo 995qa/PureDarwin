@@ -111,17 +111,27 @@ static struct {
             (unsigned long long)(len), ((UInt64)(phys) > 0xFFFFFFFFULL) ? " above4G" : ""); \
     } while (0)
 
-// soc controllers log through IOLog, which reaches the serial console on the arm boards
-static bool gXHCIUseIOLog;
+// controller logging is off by default; set pdxhci_log=1 to turn it on
+static bool
+PDPS4XHCI_LoggingEnabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        UInt32 log = 0;
+        enabled = (PE_parse_boot_argn("pdxhci_log", &log, sizeof(log)) && log != 0) ? 1 : 0;
+    }
+    return enabled != 0;
+}
 
 void PDPS4XHCI_Log(const char *fmt, ...)
 {
     char buf[1024];
     va_list args;
+    if (!PDPS4XHCI_LoggingEnabled()) return;
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf) - 1, fmt, args);
-    if (gXHCIUseIOLog) IOLog("[PDPS4XHCIPort] %s\n", buf);
-    else kprintf("[PDPS4XHCIPort] %s\n", buf);
+    va_end(args);
+    IOLog("[PDPS4XHCIPort] %s\n", buf);
 }
 
 void PDPS4XHCIPort::PDPS4XHCI_Log(const char *fmt, ...) const
@@ -130,14 +140,15 @@ void PDPS4XHCIPort::PDPS4XHCI_Log(const char *fmt, ...) const
     char prefix[48];
     va_list args;
 
+    if (!PDPS4XHCI_LoggingEnabled()) return;
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf) - 1, fmt, args);
+    va_end(args);
     if (fLogTag[0])
         snprintf(prefix, sizeof(prefix), "[PDPS4XHCIPort:%s]", fLogTag);
     else
         snprintf(prefix, sizeof(prefix), "[PDPS4XHCIPort]");
-    if (gXHCIUseIOLog) IOLog("%s %s\n", prefix, buf);
-    else kprintf("%s %s\n", prefix, buf);
+    IOLog("%s %s\n", prefix, buf);
 }
 
 OSDefineMetaClassAndStructors(PDPS4XHCIPortMux, IOService);
@@ -935,7 +946,6 @@ bool PDPS4XHCIPort::start(IOService *provider)
     fProvider = provider;
     fDMAMask = fPCI ? 0xFFFFFFFFFFFFFFFFULL : 0xFFFFFFFFULL;
     fNonCoherent = (fPCI == NULL);
-    gXHCIUseIOLog = gXHCIUseIOLog || fNonCoherent;
     if (!fPCI) PDPS4XHCI_Log("start on %s", provider->getName());
     if (!super::start(provider)) return false;
 
@@ -1246,7 +1256,7 @@ void PDPS4XHCIPort::quiesce(const char *why)
         dbcResetEnd(dbc);
         sts = opRead32(XHCI_USBSTS);
     }
-    IOLog("PDPS4XHCIPort: quiesced for %s, USBCMD=%08x USBSTS=%08x\n", why,
+    PDPS4XHCI_Log("quiesced for %s, USBCMD=%08x USBSTS=%08x", why,
           fOpRegs ? opRead32(XHCI_USBCMD) : 0, sts);
 }
 

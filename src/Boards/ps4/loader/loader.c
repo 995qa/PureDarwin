@@ -2933,7 +2933,7 @@ int ps4_main(u64 caller_ret)
 	/* command line */
 	pos = 0;
 	append_str(g_cmdline, &pos, sizeof(g_cmdline),
-	           "-v debug=0x218 keepsyms=1 serial=3 cpus=1 -noprogress pci=2");
+	           "debug=0x210 keepsyms=1 serial=3 cpus=1 -noprogress");
 	if (g_probe.uart_base) {
 		append_str(g_cmdline, &pos, sizeof(g_cmdline), " mmio_uart=0x");
 		append_hex(g_cmdline, &pos, sizeof(g_cmdline), g_probe.uart_base);

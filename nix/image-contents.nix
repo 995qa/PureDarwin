@@ -1848,10 +1848,13 @@ let
         rootMB = 320;
         bootArgs = minimalBootArgs;
       };
-      # PS4 bring-up: minimal x86_64 userland, the PS4 kexts in place of
-      # the PC platform stack, and the loader ELF sent by GoldHEN PayLoader.
+      # PS4 bring-up: the minimal image's programs and libraries, the PS4 kexts
+      # in place of the PC platform stack, and the loader ELF sent by GoldHEN
+      # PayLoader.
       ps4LoaderBuild = pkgs.callPackage ./pkgs/boot/ps4-loader.nix { };
       ps4RootUUID = "0f4a2e10-7c3b-4d5e-9a61-2b8c4d6e8f01";
+      # the PS4 loader has its own command line; this keeps the image metadata quiet too
+      ps4BootArgs = "debug=0x210 -nogzalloc_mode keepsyms=1 serial=3 cpus=1 -noprogress gopconsole=1 csr-active-config=0x23 dtrace_kernel_symbol_mode=1";
       ps4ExcludeKexts = [
         "IOACPIFamily.kext" "PDACPIPlatform.kext" "AppleAPIC.kext"
         "IONVMEFamily.kext" "IOATAFamily.kext" "AppleIntelPIIXATA.kext"
@@ -1874,33 +1877,10 @@ let
         excludeKexts = ps4ExcludeKexts;
         extraKexts = [ "PDPS4PlatformExpert.kext" "PDPS4BlockDevice.kext" "PDPS4Framebuffer.kext" "PDPS4XHCIPort.kext" ];
       };
-      # shell bring-up only: no Swift, OpenGL, CoreGraphics or media frameworks,
-      # which keeps the root image and its closure small until a display driver exists
-      ps4ExtraPackages = lib.filter lib.isDerivation [
-        pd.localeData
-        pd.tzdata
-        pd.libiconv
-        pd.iokit
-        pd.coreservices
-        pd.zsh
-        pd.toybox
-        pd.libzDylib
-        pd.libutilDylib
-        pd.corefoundation
-        pd.icu
-        pd.libcxxabiDylib
-        pd.libcxxDylib
-        pd.libobjc
-        pd.foundation
-        pd.security
-        pd.systemConfiguration
-        pd.diskArbitration
-        pd.plutil
-        pd.defaults
-      ];
       imagePs4RootBuild = pkgs.callPackage ../image.nix {
-        baseSystem = splitBaseSystemMinimal;
-        extraPackages = ps4ExtraPackages;
+        baseSystem = baseSystemMinimal;
+        extraPackages = minimalPackages;
+        developerFiles = false;
         kc = kcPs4Build;
         xnuLoader = xnuLoaderDefault;
         apfsprogs = pkgs.apfsprogs;
@@ -1908,7 +1888,7 @@ let
         imageFileName = "puredarwin-ps4-root.img";
         espMB = 60;
         rootMB = 320;
-        bootArgs = minimalBootArgs;
+        bootArgs = ps4BootArgs;
       };
       ps4BundleBuild = pkgs.runCommand "puredarwin-ps4-0.1" {
         meta.license = with lib.licenses; [ mpl20 bsd2 ];

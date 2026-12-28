@@ -17,8 +17,7 @@ let
     extraCmakeFlags = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux
       [ "-DPUREDARWIN_XNU_CTF_TOOLS=${dtraceCtfHost}/bin" ];
   };
-  # PS4 bring-up kernel: the same RELEASE kernel with early framebuffer
-  # progress marks enabled so early boot is visible on the TV.
+  # PS4 kernel: the same RELEASE kernel with the PS4 platform support.
   kernelPs4Build = mkPureDarwinBuild {
     pname = "puredarwin-kernel-ps4";
     src = kernelSource;
@@ -27,7 +26,7 @@ let
     installUserland = false;
     installKernel = true;
     xnuKernelConfig = "RELEASE";
-    xnuExtraCflags = "-DPUREDARWIN_EARLY_FB_MARK -DPUREDARWIN_PS4";
+    xnuExtraCflags = "-DPUREDARWIN_PS4";
     extraCmakeFlags = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux
       [ "-DPUREDARWIN_XNU_CTF_TOOLS=${dtraceCtfHost}/bin" ];
   };

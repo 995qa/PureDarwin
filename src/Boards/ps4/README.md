@@ -5,8 +5,8 @@ collection and a root disk image from the console's `/data`, copies the image
 into RAM, builds the XNU boot information and device tree, and enters XNU. The
 `PDPS4BlockDevice` kext exposes the RAM image as a 512-byte-sector block device
 so XNU can find the ext4 root partition and start the minimal userland to a
-shell. The root image has the shell userland only, without Swift, OpenGL or
-CoreGraphics.
+shell. The root image has the minimal image's programs and libraries, without
+Swift, OpenGL or CoreGraphics.
 
 The loader probes the active PS4 display controller, takes over its scanout
 with linear 32-bit ARGB pixels at handoff, and writes its log to the TV before
@@ -21,7 +21,7 @@ The `nix build .#image-ps4` output contains:
 - `ps4_loader.elf` - the loader, sent to GoldHEN PayLoader.
 - `puredarwin-ps4-kernel` - the XNU kernel collection with the PS4 platform
   expert, block device and framebuffer kexts.
-- `puredarwin-ps4-root.img` - the GPT disk image with a 369 MB ext4 root.
+- `puredarwin-ps4-root.img` - the GPT disk image with a 399 MB ext4 root.
 - `ps4-send.py` - the host-side payload sender.
 - `README.md` - this file.
 
@@ -30,7 +30,7 @@ The `nix build .#image-ps4` output contains:
 - A PS4 jailbroken with GoldHEN 2.4b (or newer) and network access.
 - In GoldHEN Server Settings, enable **FTP Server** (port 2121) and
   **PayLoader Server** (port 9090).
-- About 400 MB free in `/data` for the two uploaded files.
+- About 500 MB free in `/data` for the two uploaded files.
 
 ## Sending the image
 
@@ -70,8 +70,8 @@ Run `python3 ps4-send.py 192.168.1.50` (or `--ram-root`) to remove the marker
 and return to the RAM root.
 
 The loader shows its log on the TV framebuffer when it takes over the display,
-including on a fatal error, and also writes to its klog ring. XNU boots with
-`-v` in framebuffer text mode, so the kernel log and first shell are visible on
+including on a fatal error, and also writes to its klog ring. XNU boots in
+framebuffer text mode, so the kernel log and first shell are visible on
 the TV. If a UART is found, `mmio_uart=0x...` is added and serial output is
 mirrored as well.
 
